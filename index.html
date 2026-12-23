@@ -8,196 +8,86 @@
     <meta name="author" content="Guy Grinberg">
     <meta name="robots" content="index, follow">
     <title>GuessRush - Can you guess it?</title>
-    
-    <!-- Favicon -->
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🔢</text></svg>">
-    
-    <!-- Styles -->
     <link rel="stylesheet" href="style.css">
+    <meta name="description" content="GuessRush — 11-mode number guessing game with relative heat feedback, achievements, daily challenge and stats.">
+    <meta property="og:type" content="website">
+    <meta property="og:title" content="GuessRush">
+    <meta property="og:description" content="11-mode number guessing game: heat tiers, direction hints, achievements, daily challenge.">
+    <meta property="og:url" content="https://heyguy27.github.io/GuessRush/">
+    <meta property="og:image" content="https://heyguy27.github.io/GuessRush/docs/og.png">
+    <meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
-    <!-- Welcome Overlay for First-Time Users -->
-    <div id="welcomeOverlay" class="welcome-overlay hidden">
-        <div class="welcome-container">
-            <!-- Step 1: Player Name -->
-            <div id="welcomeStep1" class="welcome-step">
-                <div class="welcome-header">
-                    <h1>🎉 Welcome to GuessRush! 🎉</h1>
-                    <p>Let's get you started with your adventure!</p>
-                </div>
-                <div class="welcome-content">
-                    <h2>What should we call you?</h2>
-                    <div class="name-input-container">
-                        <input type="text" id="playerNameInputWelcome" placeholder="Enter your name" maxlength="20" autocomplete="off">
-                        <button id="continueToInfo" class="welcome-btn primary">Continue</button>
-                    </div>
-                    <p class="welcome-hint">Your name will be displayed in your stats and achievements.</p>
-                </div>
-            </div>
-
-            <!-- Step 2: Game Info & Tips -->
-            <div id="welcomeStep2" class="welcome-step hidden">
-                <div class="welcome-header">
-                    <h1>📚 Game Info & Tips</h1>
-                    <p>Take a moment to learn about the game</p>
-                </div>
-                <div class="welcome-content">
-                    <div class="info-sections">
-                        <div class="info-section">
-                            <h3>🎯 How to Play</h3>
-                            <ul>
-                                <li>Guess the secret number within the given range</li>
-                                <li>You'll get feedback after each guess (HOT/COLD)</li>
-                                <li>Use hints if you get stuck</li>
-                                <li>Try to win with fewer attempts for higher scores!</li>
-                            </ul>
-                        </div>
-                        <div class="info-section">
-                            <h3>🏆 Scoring System</h3>
-                            <ul>
-                                <li>Base score: <b>1000 points</b></li>
-                                <li>-50 points for each guess beyond the first</li>
-                                <li>-2 points per second taken</li>
-                                <li>-100 points if you use a hint</li>
-                                <li>Difficulty multipliers: Easy×1, Medium×1.2, Hard×1.4, Chaos×1.6</li>
-                            </ul>
-                        </div>
-                        <div class="info-section">
-                            <h3>🔥 HOT & COLD</h3>
-                            <ul>
-                                <li><span class="hot-text">HOT</span>: Your guess is very close to the secret number (difference of 5 or less).</li>
-                                <li><span class="cold-text">COLD</span>: Your guess is far from the secret number (difference is large).</li>
-                                <li>Use this feedback to get closer to the secret number!</li>
-                            </ul>
-                        </div>
-                        <div class="info-section">
-                            <h3>🏅 Achievements</h3>
-                            <ul>
-                                <li>Unlock achievements for special accomplishments</li>
-                                <li>Win streaks, perfect scores, and more!</li>
-                                <li>Track your progress in the achievements panel</li>
-                            </ul>
-                        </div>
-                    </div>
-                    <div class="welcome-buttons">
-                        <button id="backToName" class="welcome-btn secondary">Back</button>
-                        <button id="continueToTutorial" class="welcome-btn primary">Continue to Tutorial</button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Step 3: Tutorial -->
-            <div id="welcomeStep3" class="welcome-step hidden">
-                <div class="welcome-header">
-                    <h1>🎓 Quick Tutorial</h1>
-                    <p>Let's practice with a simple example</p>
-                </div>
-                <div class="welcome-content">
-                    <div class="tutorial-game">
-                        <div class="tutorial-info">
-                            <p>I'm thinking of a number between <b>1-10</b></p>
-                            <p>You have <span id="tutorialAttempts">3</span> attempts left</p>
-                        </div>
-                        <div class="tutorial-input">
-                            <input type="text" inputmode="numeric" autocomplete="off" id="tutorialGuessInput" placeholder="Enter your guess (1-10)">
-                            <button id="tutorialSubmit" class="welcome-btn primary">Guess!</button>
-                        </div>
-                        <div id="tutorialFeedback" class="tutorial-feedback"></div>
-                        <div id="tutorialHistory" class="tutorial-history"></div>
-                    </div>
-                    <div class="welcome-buttons">
-                        <button id="backToInfo" class="welcome-btn secondary">Back</button>
-                        <button id="skipTutorial" class="welcome-btn secondary">Skip Tutorial</button>
-                        <button id="finishWelcome" class="welcome-btn primary hidden">Start Playing!</button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <div class="container" role="main">
-        <!-- Game Header -->
         <header role="banner">
             <h1>GuessRush</h1>
-            <div class="theme-toggle">
-                <button id="themeLight" aria-label="Light theme" title="Light Theme">☀️</button>
-                <button id="themeDark" aria-label="Dark theme" title="Dark Theme">🌙</button>
-                <button id="themeNeon" aria-label="Neon theme" title="Neon Theme">⚡</button>
-                <button id="themePastel" aria-label="Pastel theme" title="Pastel Theme">🌸</button>
+            <div class="header-actions">
+                <button id="openHelp" class="icon-btn" aria-label="How to play" title="How to play (?)">?</button>
+                <button id="openSettings" class="icon-btn" aria-label="Settings" title="Settings">⚙️</button>
+            </div>
+            <div class="theme-toggle" role="group" aria-label="Theme">
+                <button id="themeLight" class="theme-btn" aria-label="Light theme" aria-pressed="true" title="Light Theme">☀️</button>
+                <button id="themeDark" class="theme-btn" aria-label="Dark theme" aria-pressed="false" title="Dark Theme">🌙</button>
+                <button id="themeNeon" class="theme-btn" aria-label="Neon theme" aria-pressed="false" title="Neon Theme">⚡</button>
+                <button id="themePastel" class="theme-btn" aria-label="Pastel theme" aria-pressed="false" title="Pastel Theme">🌸</button>
             </div>
         </header>
 
-        <!-- Game Settings -->
-        <section class="game-settings" role="region" aria-label="Game Settings">
-            <div class="mode-selector">
-                <label for="gameMode">Game Mode:</label>
-                <select id="gameMode" aria-label="Select game mode">
-                    <option value="classic">🎯 Classic Mode</option>
-                    <option value="chaos">🌪️ Chaos Mode</option>
-                    <option value="math">➗ Math Mode</option>
-                    <option value="daily">📅 Daily Challenge</option>
-                    <option value="streak">🔥 Streak Mode</option>
-                    <option value="reverse">🔄 Reverse Mode</option>
-                    <option value="blitz">⚡ Blitz Mode</option>
-                    <option value="sudden">💀 Sudden Death</option>
-                    <option value="breakthebot">🧠 Break the Bot</option>
-                    <option value="doublechaos">🌀 Double Chaos</option>
-                    <option value="practice">🧩 Practice Mode</option>
-                </select>
-            </div>
-            <div class="difficulty-selector">
-                <label for="difficulty">Difficulty:</label>
-                <select id="difficulty" aria-label="Select difficulty level">
-                    <option value="easy">Easy (1-100)</option>
-                    <option value="medium">Medium (1-250)</option>
-                    <option value="hard">Hard (1-500)</option>
-                    <option value="chaos">Chaos (1-1000)</option>
-                </select>
-            </div>
-            <div style="grid-column: 1 / -1; margin-top: 0.5em;">
-                <div id="modeExplanation" class="mode-explanation"></div>
-            </div>
-            <div style="grid-column: 1 / -1; margin-top: 0.2em;">
-                <div id="difficultyExplanation" class="difficulty-explanation"></div>
-            </div>
-        </section>
-
-        <!-- Daily Challenge Info -->
-        <section id="dailyChallengeInfo" class="daily-challenge-info hidden" role="region" aria-label="Daily Challenge Info">
-            <h2>Daily Challenge</h2>
-            <p>Every UTC day, all players get the same secret number (1-100, 12 attempts),
-            whatever difficulty is selected. One scored game per UTC day.<br>
-            Win to keep your streak alive and unlock daily achievements.<br>
-            The challenge resets at midnight UTC.</p>
-        </section>
-
-        <!-- Main Game Area -->
-        <main class="game-area" role="region" aria-label="Game Play Area">
-            <div id="streakProgressContainer" class="streak-progress-container hidden" style="margin-bottom:1.2rem; text-align:center;">
-                <div id="streakProgressLabel" style="font-weight:600; margin-bottom:0.3em;">Streak: 1/12</div>
-                <div style="width:100%; max-width:340px; margin:0 auto;">
-                    <div id="streakProgressBar" style="height:18px; background:#e0e7ef; border-radius:10px; overflow:hidden;">
-                        <div id="streakProgressFill" style="height:100%; width:8.3%; background:linear-gradient(90deg,#667eea,#764ba2); transition:width 0.4s;"></div>
+        <!-- Game area FIRST in DOM order (#38): on mobile the game is
+             what you see first; mode cards/settings follow below. -->
+        <main class="game-area game-area--first" role="region" aria-label="Game Play Area">
+            <section id="dailyChallengeInfo" class="daily-challenge-info hidden" role="region" aria-label="Daily Challenge Info">
+                <h2>Daily Challenge</h2>
+                <p>Every UTC day, all players get the same secret number (1-100, 8 attempts).
+                One scored game per UTC day. Win to keep your streak alive and unlock daily achievements.</p>
+                <p class="daily-countdown-line">Next Daily in <span id="dailyCountdown">—</span>
+                (resets <span id="dailyResetLocal">midnight UTC</span> your local time)</p>
+            </section>
+            <div id="challengeBanner" class="challenge-banner hidden" role="status"></div>
+            <div id="streakProgressContainer" class="streak-progress-container hidden">
+                <div id="streakProgressLabel" class="streak-progress-label">Streak round 1 of 12 — win to advance</div>
+                <div class="streak-progress-track">
+                    <div id="streakProgressBar" class="streak-progress-bar">
+                        <div id="streakProgressFill" class="streak-progress-fill"></div>
                     </div>
                 </div>
             </div>
-            <div class="game-info" role="status" aria-live="polite">
-                <div id="timerCircleContainer" class="timer-circle-container hidden" style="display:flex;justify-content:center;align-items:center;margin-bottom:0.5em;">
-                    <span id="timeLeft" style="display:none"></span>
+            <div class="game-info">
+                <div id="timerCircleContainer" class="timer-circle-container hidden" aria-hidden="true">
+                    <span id="timeLeft" class="visually-hidden"></span>
                 </div>
-                <p>Attempts left: <span id="attemptsLeft">12</span></p>
+                <p id="attemptsLine">Attempts left: <span id="attemptsLeft">10</span></p>
                 <p>Range: <span id="numberRange">1-100</span></p>
+                <span id="timerLive" class="visually-hidden" role="status" aria-live="polite"></span>
             </div>
 
+            <!-- Narrowing possible-range bar (#47). Fill position/width
+                 come from --range-left / --range-width custom props. -->
+            <div id="rangeBar" class="range-bar" role="img" aria-label="Possible range 1 to 100">
+                <span id="rangeBarLow" class="range-bar-label range-bar-label--low">1</span>
+                <div class="range-bar-track"><div id="rangeBarFill" class="range-bar-fill"></div></div>
+                <span id="rangeBarHigh" class="range-bar-label range-bar-label--high">100</span>
+            </div>
+            <p id="rangeBarText" class="range-bar-text">Possible range: 1–100</p>
+
             <div class="guess-input" role="form">
-                <input type="text" inputmode="numeric" autocomplete="off" id="guessInput" placeholder="Enter your guess" aria-label="Enter your number guess">
+                <input type="text" inputmode="numeric" autocomplete="off" id="guessInput"
+                       placeholder="Enter your guess" aria-label="Enter your number guess"
+                       aria-invalid="false" aria-describedby="guessError">
                 <button id="submitGuess" aria-label="Submit your guess">Guess!</button>
                 <button id="helpButton" class="help-button" aria-label="Get a hint">Hint!</button>
             </div>
-            <div id="mathHintsInfo" class="math-hints-info hidden" aria-live="polite">
-                <button id="minimizeMathHints" class="minimize-hints" aria-label="Hide math hints" title="Hide hints">−</button>
+            <p id="guessError" class="guess-error hidden" role="alert"></p>
+            <div class="game-controls">
+                <button id="newGameBtn" class="new-game-btn" type="button">↻ New Game</button>
+                <button id="challengeFriendBtn" class="challenge-friend-btn" type="button">🔗 Challenge a friend</button>
+            </div>
+            <div id="mathHintsInfo" class="math-hints-info hidden">
+                <button id="minimizeMathHints" class="minimize-hints" type="button"
+                        aria-label="Hide math hints" aria-expanded="true" title="Hide hints">−</button>
                 <span class="minimize-hints-label">Show hints</span>
-                <b>Math Mode Hints Explained:</b>
+                <b>Math hints (Math mode only):</b>
                 <ul>
                     <li><b>Even</b>: The number is divisible by 2 (e.g., 2, 4, 6).</li>
                     <li><b>Odd</b>: The number is not divisible by 2 (e.g., 1, 3, 5).</li>
@@ -207,176 +97,131 @@
                     <li><b>Sum of Digits</b>: The sum of all digits in the number (e.g., 123 → 1+2+3=6).</li>
                 </ul>
             </div>
-            <div id="guessHistory" class="guess-history" aria-label="Guess history"></div>
-            <div id="botGuessHistory" class="guess-history bot-history" aria-label="Bot guess history"></div>
+            <div id="guessHistory" class="guess-history hidden" aria-label="Guess history"></div>
+            <div id="botGuessHistory" class="guess-history bot-history hidden" aria-label="Bot guess history"></div>
 
-            <div class="feedback-area" role="status" aria-live="polite">
+            <div id="feedbackArea" class="feedback-area is-empty" role="status" aria-live="polite">
                 <p id="feedbackMessage"></p>
-                <button id="shareResultBtn" class="share-result-btn hidden" style="margin-top:0.7em;">Share Result</button>
-            </div>
-
-            <!-- Achievements Display -->
-            <div class="achievements" role="region" aria-label="Achievements">
-                <div class="achievements-header">
-                    <h2>Achievements</h2>
-                    <button id="resetAchievements" class="reset-button" aria-label="Reset all achievements">Reset Achievements</button>
-                </div>
-                <div id="achievementsList" class="achievements-list" role="list"></div>
+                <button id="shareResultBtn" class="share-result-btn hidden" type="button">Share Result</button>
             </div>
         </main>
 
-        <!-- Game Stats -->
+        <!-- Game Settings: featured modes first, the rest as cards -->
+        <section class="game-settings" role="region" aria-label="Game Settings">
+            <div class="featured-modes" role="group" aria-label="Featured game modes">
+                <button type="button" class="mode-card featured" data-mode="classic" aria-pressed="true">
+                    <span class="mode-card-title">🎯 Classic</span>
+                    <span class="mode-card-desc">Guess the hidden number. Heat + higher/lower after every guess.</span>
+                </button>
+                <button type="button" class="mode-card featured" data-mode="daily" aria-pressed="false">
+                    <span class="mode-card-title">📅 Daily Challenge</span>
+                    <span class="mode-card-desc">Same number for everyone today, 1–100 in 8 guesses. Share your emoji trail.</span>
+                </button>
+            </div>
+            <div class="mode-cards" role="group" aria-label="More game modes">
+                <button type="button" class="mode-card" data-mode="chaos" aria-pressed="false"><span class="mode-card-title">🌪️ Chaos</span><span class="mode-card-desc">The secret changes every 15 seconds.</span></button>
+                <button type="button" class="mode-card" data-mode="math" aria-pressed="false"><span class="mode-card-title">➗ Math</span><span class="mode-card-desc">Extra math hints about the secret.</span></button>
+                <button type="button" class="mode-card" data-mode="streak" aria-pressed="false"><span class="mode-card-title">🔥 Streak</span><span class="mode-card-desc">12 rounds, range grows each win.</span></button>
+                <button type="button" class="mode-card" data-mode="reverse" aria-pressed="false"><span class="mode-card-title">🔄 Reverse</span><span class="mode-card-desc">Heat is reversed; direction stays true.</span></button>
+                <button type="button" class="mode-card" data-mode="blitz" aria-pressed="false"><span class="mode-card-title">⚡ Blitz</span><span class="mode-card-desc">30 seconds on the clock.</span></button>
+                <button type="button" class="mode-card" data-mode="sudden" aria-pressed="false"><span class="mode-card-title">💀 Sudden Death</span><span class="mode-card-desc">One guess. Hit or miss.</span></button>
+                <button type="button" class="mode-card" data-mode="breakthebot" aria-pressed="false"><span class="mode-card-title">🧠 Break the Bot</span><span class="mode-card-desc">Take turns against the bot.</span></button>
+                <button type="button" class="mode-card" data-mode="doublechaos" aria-pressed="false"><span class="mode-card-title">🌀 Double Chaos</span><span class="mode-card-desc">Range and secret change every 15s.</span></button>
+                <button type="button" class="mode-card" data-mode="practice" aria-pressed="false"><span class="mode-card-title">🧩 Practice</span><span class="mode-card-desc">Unlimited attempts, no score.</span></button>
+            </div>
+            <div class="difficulty-selector" id="difficultySelector">
+                <span class="difficulty-label" id="difficultyLabel">Difficulty:</span>
+                <div class="difficulty-options" role="group" aria-labelledby="difficultyLabel">
+                    <button type="button" class="difficulty-btn" data-difficulty="easy" aria-pressed="true">Easy 1–100</button>
+                    <button type="button" class="difficulty-btn" data-difficulty="medium" aria-pressed="false">Medium 1–250</button>
+                    <button type="button" class="difficulty-btn" data-difficulty="hard" aria-pressed="false">Hard 1–500</button>
+                    <button type="button" class="difficulty-btn" data-difficulty="chaos" aria-pressed="false">Chaos 1–1000</button>
+                </div>
+            </div>
+            <div id="modeExplanation" class="mode-explanation hidden"></div>
+            <div id="difficultyExplanation" class="difficulty-explanation hidden"></div>
+        </section>
+
         <section class="game-stats" role="region" aria-label="Game Statistics">
             <button id="openPersonalStats" class="personal-stats-btn">Personal Stats</button>
-            <button id="openAchievementsPanel" class="achievements-panel-btn">Achievements Panel</button>
-            <div id="playerNameDisplay" class="player-name-display"></div>
-            <div class="stats-header">
-                <h2>Statistics</h2>
-                <button id="resetStats" class="reset-button" aria-label="Reset all statistics">Reset Stats</button>
-            </div>
+            <button id="openAchievementsPanel" class="achievements-panel-btn">All Achievements</button>
+            <div id="playerNameDisplay" class="player-name-display hidden"></div>
+            <div class="stats-header"><h2>Statistics</h2></div>
             <div id="statsDisplay" role="status" aria-live="polite"></div>
         </section>
 
-        <!-- Mini Player Profile -->
-        <div id="playerProfile" class="player-profile-card hidden" style="max-width:320px;margin:0 auto 1.2rem auto;display:flex;align-items:center;gap:1.1em;padding:1em 1.3em;background:#f8f9fa;border-radius:14px;box-shadow:0 2px 8px #0001;">
-            <div id="playerAvatar" class="player-avatar" style="width:54px;height:54px;border-radius:50%;background:#e0e7ef;display:flex;align-items:center;justify-content:center;font-size:1.7em;font-weight:700;color:#fff;box-shadow:0 2px 8px #0002;"></div>
-            <div style="flex:1;">
-                <div id="playerNameProfile" style="font-size:1.15em;font-weight:600;color:#333;"></div>
-                <div style="display:flex;align-items:center;gap:0.7em;margin-top:0.2em;">
-                    <span id="playerTier" class="player-tier-badge" style="padding:0.2em 0.7em;border-radius:8px;font-size:0.98em;font-weight:600;background:#b08d57;color:#fff;">Bronze</span>
-                    <span id="playerFavoriteMode" style="font-size:0.98em;color:#555;"></span>
+        <div id="playerProfile" class="player-profile-card hidden">
+            <div id="playerAvatar" class="player-avatar"></div>
+            <div class="player-profile-info">
+                <div id="playerNameProfile" class="player-name-profile"></div>
+                <div class="player-profile-meta">
+                    <span id="playerTier" class="player-tier-badge">Bronze</span>
+                    <span id="playerFavoriteMode" class="player-favorite-mode"></span>
                 </div>
             </div>
         </div>
 
-        <!-- Achievements Panel Modal -->
+        <section id="achievementsSection" class="achievements achievements-section hidden" role="region" aria-label="Achievements unlocked">
+            <div class="achievements-header"><h2>Achievements unlocked</h2></div>
+            <div id="achievementsList" class="achievements-list" role="list"></div>
+        </section>
+
         <div id="achievementsPanelModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="achievementsPanelTitle">
-          <div class="modal-content" style="min-width:340px;max-width:95vw;">
-            <h2 id="achievementsPanelTitle">Achievements Panel</h2>
+          <div class="modal-content modal-content--wide achievements-panel-content">
+            <h2 id="achievementsPanelTitle">All achievements</h2>
             <div id="achievementsPanelList"></div>
-            <button id="closeAchievementsPanel" style="margin-top:1.2em;">Close</button>
+            <button id="closeAchievementsPanel" class="modal-close-btn">Close</button>
           </div>
         </div>
 
-        <!-- Info Row: Keyboard Shortcuts + Game Info & Tips -->
-        <div class="info-row">
-            <section class="info-box shortcuts-info" role="region" aria-label="Keyboard Shortcuts">
-                <h2>Keyboard Shortcuts</h2>
-                <ul>
-                    <li><b>Enter</b> – Submit your guess</li>
-                    <li><b>Esc</b> – Clear the guess input</li>
-                    <li><b>Ctrl + 1</b> – Light theme</li>
-                    <li><b>Ctrl + 2</b> – Dark theme</li>
-                    <li><b>Ctrl + 3</b> – Neon theme</li>
-                    <li><b>Ctrl + 4</b> – Pastel theme</li>
-                    <li><b>Ctrl + Shift + R</b> – Reset statistics</li>
-                    <li><b>Ctrl + Shift + A</b> – Reset achievements</li>
-                    <li><b>Tab</b> – Move between fields and buttons</li>
-                </ul>
-            </section>
-            <section id="gameInfoBox" class="info-box" role="region" aria-label="Game Info and Tips">
-                <h2>Game Info & Tips</h2>
-                <div class="info-section">
-                    <h3>Scoring System</h3>
-                    <ul>
-                        <li>Each win starts with a base score of <b>1000 points</b>.</li>
-                        <li>-50 points for every guess beyond the first.</li>
-                        <li>-2 points for every second it takes to win.</li>
-                        <li>-100 points if you use a hint.</li>
-                        <li>Your score is then multiplied by a difficulty bonus:<br>
-                            <b>Easy</b>: ×1 &nbsp; <b>Medium</b>: ×1.2 &nbsp; <b>Hard</b>: ×1.4 &nbsp; <b>Chaos</b>: ×1.6
-                        </li>
-                        <li>Score never goes below 0.</li>
-                        <li>Try to win on your first guess, without hints, and as fast as possible for the highest score!</li>
-                    </ul>
-                </div>
-                <div class="info-section">
-                    <h3>Achievements</h3>
-                    <ul>
-                        <li><b>Lucky Guess</b>: Win on your first guess.</li>
-                        <li><b>Lightning Fast</b>: Win in less than 4 guesses.</li>
-                        <li><b>Streak Master</b>: Win several games in a row.</li>
-                        <li><b>Perfect Score</b>: Win with a high score (platinum: first guess, no hints, hard/chaos).</li>
-                        <li><b>Help Seeker</b>: Win after using hints — more hints, higher tier.</li>
-                        <li>...and many more! Check the Achievements panel in the game.</li>
-                    </ul>
-                </div>
-                <div class="info-section">
-                    <h3>What are HOT and COLD?</h3>
-                    <ul>
-                        <li><span class="hot-text">HOT</span>: Your guess is very close to the secret number (difference of 5 or less).</li>
-                        <li><span class="cold-text">COLD</span>: Your guess is far from the secret number (difference is large).</li>
-                        <li>You'll see visual and text feedback after each guess to help you get closer!</li>
-                    </ul>
-                </div>
-            </section>
-        </div>
-
-        <!-- Victory Animation Container -->
         <div id="victoryAnimation" class="victory-animation hidden" role="status" aria-live="polite">You Win! 🎉</div>
     </div>
 
-    <!-- Toast Container for Easter Eggs -->
-    <div id="toast-container" class="toast-container" role="region" aria-live="polite" aria-label="Easter Egg Messages"></div>
+    <div id="toast-container" class="toast-container" role="region" aria-live="polite" aria-label="Notifications"></div>
 
-    <!-- Daily Challenge Result Modal -->
     <div id="dailyResultModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="dailyResultTitle">
-      <div class="modal-content">
+      <div class="modal-content daily-result-content">
         <h2 id="dailyResultTitle">Daily Challenge Result</h2>
         <div id="dailyResultText"></div>
-        <button id="shareDailyResult" class="share-button" aria-label="Share your result">Share Result</button>
-        <button id="closeDailyResult" class="close-button" aria-label="Close">Close</button>
+        <p class="daily-countdown-line">Next Daily in <span id="dailyCountdownModal">—</span>
+        (resets <span id="dailyResetLocalModal">midnight UTC</span> your local time)</p>
+        <pre id="dailySharePreview" class="daily-share-preview" aria-label="Share preview"></pre>
+        <div class="modal-actions">
+          <button id="shareDailyResult" class="share-button" aria-label="Share your result">Share Result</button>
+          <button id="closeDailyResult" class="close-button" aria-label="Close">Close</button>
+        </div>
       </div>
     </div>
 
-    <!-- Player Name Modal -->
     <div id="playerNameModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="playerNameTitle">
       <div class="modal-content">
         <h2 id="playerNameTitle">Enter Your Name</h2>
-        <input id="playerNameInputModal" type="text" maxlength="20" placeholder="Player 1" autocomplete="off" />
-        <button id="savePlayerNameBtn">Save</button>
+        <input id="playerNameInputModal" type="text" maxlength="20" placeholder="Player 1" autocomplete="off" aria-label="Your name" />
+        <div class="modal-actions">
+          <button id="savePlayerNameBtn">Save</button>
+          <button id="skipPlayerNameBtn" class="welcome-btn secondary">Skip</button>
+        </div>
       </div>
     </div>
 
-    <!-- Personal Stats Modal -->
-    <div id="personalStatsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="personalStatsTitle">
-      <div class="modal-content" style="min-width:320px;max-width:95vw;">
+    <div id="personalStatsModal" class="modal stats-modal hidden" role="dialog" aria-modal="true" aria-labelledby="personalStatsTitle">
+      <div class="modal-content modal-content--wide stats-modal-content">
         <h2 id="personalStatsTitle">Personal Stats</h2>
-        <div id="personalStatsContent"></div>
-        <button id="closePersonalStats" style="margin-top:1.2em;">Close</button>
+        <div id="personalStatsContent" class="personal-stats-content"></div>
+        <button id="closePersonalStats" class="modal-close-btn">Close</button>
       </div>
     </div>
 
-    <!-- End-of-Game Summary Modal -->
-    <div id="endGameSummaryModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="endGameSummaryTitle">
-      <div class="modal-content" style="min-width:340px;max-width:95vw;">
-        <h2 id="endGameSummaryTitle">Game Summary</h2>
-        <div id="endGameSummarySubtitle" style="font-size:1.08em;color:#666;margin-bottom:0.7em;"></div>
-        <div id="endGameSummaryContent"></div>
-        <div id="scoreBreakdownContainer" style="margin:1.2em 0 0.5em 0;">
-          <button id="toggleScoreBreakdown" class="welcome-btn secondary" style="font-size:0.98em;padding:0.3em 1.1em;margin-bottom:0.5em;">Show Score Breakdown</button>
-          <div id="scoreBreakdown" class="hidden" style="text-align:left;font-size:1em;background:#f8f9fa;padding:0.7em 1.2em;border-radius:10px;box-shadow:0 1px 4px #0001;"></div>
+    <!-- Single unified end-of-game modal for win AND loss (#50).
+         data-result="win"|"loss" + .is-win/.is-loss drive styling. -->
+    <div id="endGameModal" class="modal end-game-modal hidden" role="dialog" aria-modal="true" aria-labelledby="endGameTitle" data-result="">
+      <div class="modal-content modal-content--narrow end-game-content">
+        <div id="endPlayerInfo" class="player-info-line"></div>
+        <div id="endPersonalizedFeedback" class="personalized-feedback"></div>
+        <div class="end-game-header">
+          <h2 id="endGameTitle">🎉 Victory! 🎉</h2>
+          <div id="endGameSubtitle" class="end-game-subtitle"></div>
         </div>
-        <div id="bestScoreComparison" style="font-size:1em;color:#764ba2;margin-bottom:1em;"></div>
-        <div id="animatedAchievements" style="display:flex;gap:0.7em;justify-content:center;margin-top:1.2em;"></div>
-        <div style="display:flex;gap:1em;justify-content:center;margin-top:1.5em;">
-          <button id="playAgainBtn" class="welcome-btn primary">Play Again</button>
-          <button id="closeSummaryBtn" class="welcome-btn secondary">Close</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Enhanced Victory Screen Modal -->
-    <div id="victoryScreenModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="victoryScreenTitle">
-      <div class="modal-content victory-screen-content" style="min-width:320px;max-width:90vw;">
-        <div id="playerInfoLineVictory" class="player-info-line" style="display:flex;align-items:center;gap:0.7em;margin-bottom:0.5em;"></div>
-        <div id="personalizedFeedbackVictory" class="personalized-feedback" style="text-align:center;margin-bottom:0.8em;font-size:1.1em;font-weight:500;color:#555;"></div>
-        <div class="victory-header">
-          <h2 id="victoryScreenTitle">🎉 Victory! 🎉</h2>
-          <div id="victorySubtitle" class="victory-subtitle"></div>
-        </div>
-        
-        <!-- Perfect Game Indicator -->
         <div id="perfectGameIndicator" class="perfect-game-indicator hidden">
           <div class="perfect-game-icon">⭐</div>
           <div class="perfect-game-text">
@@ -384,155 +229,135 @@
             <div class="perfect-game-count">Perfect Games: <span id="perfectGamesCount">0</span></div>
           </div>
         </div>
-        
-        <!-- Combined Stats & Achievements -->
-        <div class="victory-main-content">
-          <!-- Game Stats -->
+        <div id="targetReveal" class="target-number-reveal hidden">
+          <div class="target-label">The number was:</div>
+          <div id="targetNumber" class="target-number">?</div>
+        </div>
+        <div class="end-game-main-content">
           <div class="score-summary-card">
-            <div class="victory-stats">
-              <div class="stat-row">
-                <span class="stat-label">Score:</span>
-                <span class="stat-value score-pop" id="victoryScore">0</span>
-              </div>
-              <div class="stat-row">
-                <span class="stat-label">Time:</span>
-                <span class="stat-value" id="victoryTime">0 sec</span>
-              </div>
-              <div class="stat-row">
-                <span class="stat-label">Guesses:</span>
-                <span class="stat-value" id="victoryGuesses">0</span>
-              </div>
+            <div class="end-game-stats">
+              <div class="stat-row" id="endScoreRow"><span class="stat-label">Score:</span><span class="stat-value score-pop" id="endScore">0</span></div>
+              <div class="stat-row"><span class="stat-label">Time:</span><span class="stat-value" id="endTime">0 sec</span></div>
+              <div class="stat-row"><span class="stat-label">Guesses:</span><span class="stat-value" id="endGuesses">0</span></div>
+              <div class="stat-row"><span class="stat-label">Mode:</span><span class="stat-value" id="endMode">Classic</span></div>
             </div>
           </div>
-          <div id="selfComparisonVictory" class="self-comparison-panel" style="margin-top:0.2em;margin-bottom:0.5em;"></div>
-          <div id="nearAchievementVictory" class="near-achievement-panel" style="margin-bottom:0.5em;"></div>
-          
-          <!-- Achievements Section -->
-          <div class="victory-achievements">
-            <h3>Achievements Unlocked</h3>
-            <div id="victoryAchievementsList" class="achievements-list-victory"></div>
+          <div id="endSelfComparison" class="self-comparison-panel"></div>
+          <div id="endNearAchievement" class="near-achievement-panel"></div>
+          <div id="endAchievementsSection" class="end-achievements hidden">
+            <h3 id="endAchievementsHeading">Achievements unlocked this round</h3>
+            <div id="endAchievementsList" class="achievements-list-end"></div>
             <div id="nextAchievementHint" class="next-achievement-hint hidden">
               <div class="hint-icon">💡</div>
               <div class="hint-text">Next: <span id="nextAchievementText"></span></div>
             </div>
           </div>
-        </div>
-        
-        <!-- Sharing Section -->
-        <div class="victory-sharing">
-          <div class="share-buttons">
-            <button id="shareWhatsApp" class="share-btn whatsapp-btn">
-              <span class="share-icon">📱</span>
-              WhatsApp
-            </button>
-            <button id="shareFacebook" class="share-btn facebook-btn">
-              <span class="share-icon">📘</span>
-              Facebook
-            </button>
-            <button id="copyResult" class="share-btn copy-btn">
-              <span class="share-icon">📋</span>
-              Copy
-            </button>
+          <div id="nearMissAnalysis" class="near-miss-analysis hidden">
+            <div class="near-miss-icon">🎯</div>
+            <div class="near-miss-content">
+              <div class="near-miss-title">Close Call!</div>
+              <div id="nearMissText" class="near-miss-text"></div>
+              <div class="near-miss-tip">💡 Tip: Try narrowing down your range more efficiently!</div>
+            </div>
           </div>
         </div>
-        
-        <!-- Action Buttons -->
-        <div class="victory-actions">
-          <button id="victoryPlayAgain" class="victory-btn primary">Play Again</button>
-          <button id="victoryClose" class="victory-btn secondary">Close</button>
+        <div id="endNamePrompt" class="end-name-prompt hidden">
+          <p>🎉 First win! What should we call you?</p>
+          <div class="name-input-container">
+            <input type="text" id="endNameInput" placeholder="Your name" maxlength="20" autocomplete="off" aria-label="Your name">
+            <button id="endNameSave" class="welcome-btn primary">Save</button>
+            <button id="endNameSkip" class="welcome-btn secondary">Skip</button>
+          </div>
+        </div>
+        <pre id="endDailyShare" class="daily-share-preview hidden" aria-label="Daily share preview"></pre>
+        <div class="end-sharing">
+          <div class="share-buttons">
+            <button id="endShareWhatsApp" class="share-btn whatsapp-btn" type="button"><span class="share-icon">📱</span> WhatsApp</button>
+            <button id="endShareFacebook" class="share-btn facebook-btn" type="button"><span class="share-icon">📘</span> Facebook</button>
+            <button id="endShareCopy" class="share-btn copy-btn" type="button"><span class="share-icon">📋</span> Copy</button>
+            <button id="endChallengeFriend" class="share-btn challenge-btn" type="button"><span class="share-icon">🔗</span> Challenge</button>
+          </div>
+          <p id="endShareFeedback" class="share-feedback" role="status" aria-live="polite"></p>
+        </div>
+        <div class="end-game-actions modal-actions">
+          <button id="endPlayAgain" class="end-game-btn primary" type="button">Play Again</button>
+          <button id="endClose" class="end-game-btn secondary" type="button">Close</button>
         </div>
       </div>
     </div>
 
-    <!-- Enhanced Game Over Screen Modal -->
-    <div id="gameOverScreenModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gameOverScreenTitle">
-      <div class="modal-content game-over-screen-content" style="min-width:320px;max-width:90vw;">
-        <div id="playerInfoLineGameOver" class="player-info-line" style="display:flex;align-items:center;gap:0.7em;margin-bottom:0.5em;"></div>
-        <div id="personalizedFeedbackGameOver" class="personalized-feedback" style="text-align:center;margin-bottom:0.8em;font-size:1.1em;font-weight:500;color:#555;"></div>
-        <div class="game-over-header">
-          <h2 id="gameOverScreenTitle" class="game-over-title">💀 Game Over 💀</h2>
-          <div id="gameOverSubtitle" class="game-over-subtitle"></div>
+    <div id="helpModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+      <div class="modal-content help-content">
+        <h2 id="helpTitle">How to play</h2>
+        <div class="info-section">
+          <h3>🎯 The goal</h3>
+          <p>Guess the secret number in the range before your attempts run out.
+          Attempts scale with the range (binary search needs 7 guesses for 1–100,
+          10 for 1–1000), with a few spare guesses on easier difficulties.
+          Daily is 1–100 in 8 guesses, same number for everyone.</p>
         </div>
-        
-        <!-- Target Number Reveal -->
-        <div class="target-number-reveal">
-          <div class="target-label">The number was:</div>
-          <div id="targetNumber" class="target-number">?</div>
+        <div class="info-section">
+          <h3>🌡️ Feedback after every guess</h3>
+          <p>Two clues: a <b>heat tier</b> (distance relative to the range size,
+          so it means the same in 1–100 and 1–1000) and <b>higher/lower</b>.</p>
+          <ul class="heat-legend">
+            <li>🔥 <b>Burning</b> — within 2% of the range</li>
+            <li>♨️ <b>Hot</b> — within 5%</li>
+            <li>🌡️ <b>Warm</b> — within 12%</li>
+            <li>💨 <b>Cool</b> — within 25%</li>
+            <li>🧊 <b>Cold</b> — within 45%</li>
+            <li>❄️ <b>Freezing</b> — farther than that</li>
+            <li>⬆️ / ⬇️ — the secret is higher / lower than your guess</li>
+          </ul>
+          <p>In Reverse mode only the heat tier is inverted; higher/lower stays truthful.
+          The range bar under the attempts counter narrows as you eliminate numbers.</p>
         </div>
-        
-        <!-- Game Stats -->
-        <div class="score-summary-card">
-          <div class="game-over-stats">
-            <div class="stat-row">
-              <span class="stat-label">Attempts:</span>
-              <span class="stat-value" id="gameOverAttempts">0</span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-label">Time:</span>
-              <span class="stat-value" id="gameOverTime">0 sec</span>
-            </div>
-            <div class="stat-row">
-              <span class="stat-label">Mode:</span>
-              <span class="stat-value" id="gameOverMode">Classic</span>
-            </div>
+        <div class="info-section">
+          <h3>🏆 Scoring</h3>
+          <ul>
+            <li>Base score: <b>1000 points</b></li>
+            <li>−50 for each guess beyond the first, −2 per second, −100 if you used a hint</li>
+            <li>Difficulty multiplier: Easy ×1, Medium ×1.2, Hard ×1.4, Chaos ×1.6</li>
+            <li>Score never goes below 0. Practice earns no score or achievements.</li>
+          </ul>
+        </div>
+        <div class="info-section">
+          <h3>⌨️ Keyboard</h3>
+          <ul>
+            <li><b>Enter</b> submit guess · <b>Esc</b> close dialog / clear input</li>
+            <li><b>?</b> this help · <b>H</b> hint · <b>T</b> cycle theme · <b>1–4</b> pick theme (outside the guess box)</li>
+          </ul>
+        </div>
+        <div class="info-section tutorial-game">
+          <h3>🎓 Try it: a number between 1–10, 4 attempts</h3>
+          <div class="tutorial-input">
+            <input type="text" inputmode="numeric" autocomplete="off" id="tutorialGuessInput" placeholder="Your guess (1-10)"
+                   aria-label="Tutorial guess" aria-invalid="false" aria-describedby="tutorialFeedback">
+            <button id="tutorialSubmit" class="welcome-btn primary">Guess!</button>
           </div>
+          <p>Attempts left: <span id="tutorialAttempts">4</span></p>
+          <div id="tutorialFeedback" class="tutorial-feedback" aria-live="polite"></div>
+          <div id="tutorialHistory" class="tutorial-history"></div>
+          <button id="tutorialRestart" class="welcome-btn secondary">Restart tutorial</button>
         </div>
-        <div id="selfComparisonGameOver" class="self-comparison-panel" style="margin-top:0.2em;margin-bottom:0.5em;"></div>
-        <div id="nearAchievementGameOver" class="near-achievement-panel" style="margin-bottom:0.5em;"></div>
-        
-        <!-- Near Miss Analysis -->
-        <div id="nearMissAnalysis" class="near-miss-analysis hidden">
-          <div class="near-miss-icon">🎯</div>
-          <div class="near-miss-content">
-            <div class="near-miss-title">Close Call!</div>
-            <div id="nearMissText" class="near-miss-text"></div>
-            <div class="near-miss-tip">💡 Tip: Try narrowing down your range more efficiently!</div>
-          </div>
-        </div>
-        
-        <!-- Defeat Sharing -->
-        <div class="defeat-sharing">
-          <div class="share-buttons">
-            <button id="shareDefeatWhatsApp" class="share-btn whatsapp-btn">
-              <span class="share-icon">📱</span>
-              Share Loss
-            </button>
-            <button id="shareDefeatFacebook" class="share-btn facebook-btn">
-              <span class="share-icon">📘</span>
-              Share Loss
-            </button>
-            <button id="copyDefeatResult" class="share-btn copy-btn">
-              <span class="share-icon">📋</span>
-              Copy
-            </button>
-          </div>
-        </div>
-        
-        <!-- Action Buttons -->
-        <div class="game-over-actions">
-          <button id="gameOverPlayAgain" class="game-over-btn primary">Try Again</button>
-          <button id="gameOverClose" class="game-over-btn secondary">Close</button>
-        </div>
+        <button id="closeHelp" class="welcome-btn primary">Close</button>
       </div>
     </div>
 
-    <!-- Scripts -->
+    <div id="settingsModal" class="modal settings-modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-content settings-content">
+        <h2 id="settingsTitle">⚙️ Settings</h2>
+        <div class="settings-actions">
+          <button id="changeNameSettings" class="welcome-btn secondary">Change player name</button>
+          <button id="resetStats" class="reset-button" aria-label="Reset all statistics">Reset Stats</button>
+          <button id="resetAchievements" class="reset-button" aria-label="Reset all achievements">Reset Achievements</button>
+        </div>
+        <p class="settings-note">Resets ask for confirmation first and cannot be undone.</p>
+        <button id="closeSettings" class="welcome-btn primary">Close</button>
+      </div>
+    </div>
+
     <script type="module" src="main.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
-    <script>
-    document.addEventListener('DOMContentLoaded', function() {
-      const gameModeSelect = document.getElementById('gameMode');
-      const difficultySelector = document.querySelector('.difficulty-selector');
-      function updateDifficultyVisibility() {
-        if (gameModeSelect.value === 'streak') {
-          difficultySelector.style.display = 'none';
-        } else {
-          difficultySelector.style.display = '';
-        }
-      }
-      gameModeSelect.addEventListener('change', updateDifficultyVisibility);
-      updateDifficultyVisibility();
-    });
-    </script>
+    <script src="docs/vendor/canvas-confetti-1.6.0.js"></script>
 </body>
-</html> 
+</html>

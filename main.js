@@ -1,13 +1,11 @@
 import { initGame, updatePlayerNameDisplay } from './ui.js';
-import { checkFirstTimeUser } from './welcome.js';
+import { initTutorial } from './welcome.js';
 
-
+// Play immediately: no welcome gate, no name prompt up front.
+// Help/tutorial live behind the "?" button; the name is asked
+// after the first win.
 window.addEventListener('DOMContentLoaded', () => {
-    const isFirstTime = checkFirstTimeUser();
-    
     initGame();
-    
-    if (!isFirstTime) {
-        updatePlayerNameDisplay();
-    }
-}); 
+    initTutorial();
+    updatePlayerNameDisplay();
+});

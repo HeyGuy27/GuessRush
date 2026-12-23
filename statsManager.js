@@ -1,224 +1,163 @@
 import { getGameState, setGameState } from './state.js';
+import { MODES, PERSONAL_BEST_MODE_IDS, MODE_IDS, DIFFICULTY_IDS } from './config.js';
+import {
+    createDefaultStats, createDefaultEasterEggs, getFavoriteMode,
+    getBestScoresByMode, normalizeDailyStats
+} from './logic.js';
 
-const defaultPersonalBests = {
-    classic: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    chaos: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    math: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    daily: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    blitz: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    bot: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    breakthebot: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    doublechaos: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    streak: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    sudden: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    practice: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
-};
+export { createDefaultStats, getFavoriteMode, getBestScoresByMode };
 
-const defaultAdvancedStats = {
-    classic: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    chaos: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    math: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    blitz: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    bot: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    breakthebot: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    doublechaos: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    streak: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    sudden: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    reverse: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    daily: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    practice: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() }
-};
-
-const defaultRanking = {
-    currentLevel: 1,
-    currentTitle: 'Novice',
-    totalExperience: 0,
-    levelThresholds: [0, 100, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000],
-    titles: ['Novice', 'Apprentice', 'Explorer', 'Strategist', 'Mastermind', 'Virtuoso', 'Legend', 'Mythic', 'Divine', 'Transcendent']
-};
+/**
+ * The single stats-reset used everywhere in the logic layer (#85):
+ * fresh default stats + easter-egg tracking, favorite cleared.
+ * UI reset handlers should call this instead of rebuilding stats.
+ */
+export function resetStats() {
+    setGameState(state => ({
+        ...state,
+        stats: createDefaultStats(),
+        easterEggs: createDefaultEasterEggs()
+    }));
+    return getGameState().stats;
+}
 
 function baseStats() {
-    return { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 };
+    return { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalWinTime: 0, totalAttempts: 0, totalScore: 0 };
+}
+
+/** Merge saved stats over defaults so new modes/fields always exist
+ *  and legacy 'bot'/'practice' personal-best cards drop out (#20/#21). */
+export function normalizeStats(saved = {}) {
+    const defaults = createDefaultStats();
+    const stats = { ...defaults, ...(saved || {}) };
+    stats.bestByMode = { ...defaults.bestByMode, ...(saved?.bestByMode || {}) };
+    stats.personalBests = Object.fromEntries(PERSONAL_BEST_MODE_IDS.map(mode => [
+        mode, { ...defaults.personalBests[mode], ...(saved?.personalBests?.[mode] || {}) }
+    ]));
+    stats.advancedStats = Object.fromEntries(MODE_IDS.map(mode => [
+        mode, Object.fromEntries(DIFFICULTY_IDS.map(diff => [
+            diff, { ...baseStats(), ...(saved?.advancedStats?.[mode]?.[diff] || {}) }
+        ]))
+    ]));
+    stats.dailyStats = normalizeDailyStats(saved?.dailyStats);
+    stats.streak = { ...defaults.streak, ...(saved?.streak || {}) };
+    stats.ranking = { ...defaults.ranking, ...(saved?.ranking || {}) };
+    stats.modesWon = { ...(saved?.modesWon || {}) };
+    stats.modesPlayed = { ...(saved?.modesPlayed || {}) };
+    stats.favoriteMode = getFavoriteMode(stats)?.mode || null;
+    return stats;
 }
 
 /**
- * Update personal bests for a specific mode
- * @param {string} mode - Game mode
- * @param {number} score - Current score
- * @param {number} time - Time taken in seconds
- * @param {number} efficiency - Efficiency score (0-100)
+ * Update personal bests for a mode (#20/#22). Practice and the legacy
+ * 'bot' alias never get a card. Time is clamped to >=1s so a
+ * first-guess win never records a 0s best. `scoreOnly` (e.g. a lost
+ * Streak run) updates best score without touching time/efficiency.
  */
-export function updatePersonalBests(mode, score, time, efficiency) {
+export function updatePersonalBests(mode, score, time, efficiency, { scoreOnly = false } = {}) {
+    if (!PERSONAL_BEST_MODE_IDS.includes(mode)) return;
     setGameState(state => {
-        const personalBests = { ...defaultPersonalBests, ...(state.stats.personalBests || {}) };
-        const currentBests = personalBests[mode] || { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 };
-        const newBests = { ...currentBests };
-
-        if (currentBests.bestScore === Infinity || currentBests.bestScore === undefined || score > currentBests.bestScore) {
-            newBests.bestScore = score;
+        const personalBests = normalizeStats(state.stats).personalBests;
+        const current = personalBests[mode];
+        const next = { ...current };
+        if (current.bestScore === Infinity || current.bestScore == null || score > current.bestScore) {
+            next.bestScore = score;
         }
-        if (
-            currentBests.bestTime === Infinity ||
-            currentBests.bestTime === undefined ||
-            currentBests.bestTime === null ||
-            currentBests.bestTime === 0 ||
-            (time > 0 && time < currentBests.bestTime)
-        ) {
-            newBests.bestTime = time;
-        }
-        if (currentBests.bestEfficiency === 0 || currentBests.bestEfficiency === undefined || efficiency > currentBests.bestEfficiency) {
-            newBests.bestEfficiency = efficiency;
-        }
-
-        return {
-            ...state,
-            stats: {
-                ...state.stats,
-                personalBests: {
-                    ...personalBests,
-                    [mode]: newBests
-                }
+        if (!scoreOnly) {
+            const t = Math.max(1, time || 1);
+            if (current.bestTime === Infinity || current.bestTime == null ||
+                current.bestTime === 0 || t < current.bestTime) {
+                next.bestTime = t;
             }
-        };
+            if (!current.bestEfficiency || efficiency > current.bestEfficiency) {
+                next.bestEfficiency = efficiency;
+            }
+        }
+        return { ...state, stats: { ...state.stats,
+            personalBests: { ...personalBests, [mode]: next } } };
     });
 }
 
 /**
- * Update advanced statistics for a specific mode and difficulty
- * @param {string} mode - Game mode
- * @param {string} difficulty - Game difficulty
- * @param {boolean} won - Whether the game was won
- * @param {number} time - Time taken in seconds
- * @param {number} attempts - Number of attempts used
- * @param {number} score - Score achieved
+ * Per-mode/per-difficulty stats (#17/#19/#24). totalWinTime only
+ * accumulates wins, so Average Time is wins-only.
  */
 export function updateAdvancedStats(mode, difficulty, won, time, attempts, score) {
+    if (!MODE_IDS.includes(mode)) return;
+    const diff = DIFFICULTY_IDS.includes(difficulty) ? difficulty : 'easy';
     setGameState(state => {
-        const advancedStats = { ...defaultAdvancedStats, ...(state.stats.advancedStats || {}) };
-        const modeStats = { ...advancedStats[mode], ...(state.stats.advancedStats?.[mode] || {}) };
-        const currentStats = modeStats[difficulty] || baseStats();
-        
-        const newStats = {
-            gamesPlayed: currentStats.gamesPlayed + 1,
-            gamesWon: currentStats.gamesWon + (won ? 1 : 0),
-            totalTime: currentStats.totalTime + time,
-            totalAttempts: currentStats.totalAttempts + attempts,
-            totalScore: currentStats.totalScore + score
+        const advancedStats = normalizeStats(state.stats).advancedStats;
+        const current = advancedStats[mode][diff];
+        const next = {
+            gamesPlayed: current.gamesPlayed + 1,
+            gamesWon: current.gamesWon + (won ? 1 : 0),
+            totalTime: current.totalTime + (time || 0),
+            totalWinTime: (current.totalWinTime || 0) + (won ? Math.max(1, time || 1) : 0),
+            totalAttempts: current.totalAttempts + (attempts || 0),
+            totalScore: current.totalScore + (score || 0)
         };
-        
-        return {
-            ...state,
-            stats: {
-                ...state.stats,
-                advancedStats: {
-                    ...advancedStats,
-                    [mode]: {
-                        ...modeStats,
-                        [difficulty]: newStats
-                    }
-                }
-            }
-        };
+        return { ...state, stats: { ...state.stats, advancedStats: {
+            ...advancedStats, [mode]: { ...advancedStats[mode], [diff]: next } } } };
     });
 }
 
-/**
- * Calculate experience points for a game
- * @param {boolean} won - Whether the game was won
- * @param {number} score - Score achieved
- * @param {string} difficulty - Game difficulty
- * @param {number} attempts - Number of attempts used
- * @param {number} time - Time taken in seconds
- * @returns {number} Experience points earned
- */
+/** Count a completed game toward modesPlayed + favorite (#23). */
+export function recordModePlayed(mode) {
+    if (!MODE_IDS.includes(mode)) return;
+    setGameState(state => {
+        const modesPlayed = { ...(state.stats.modesPlayed || {}),
+            [mode]: ((state.stats.modesPlayed || {})[mode] || 0) + 1 };
+        const stats = { ...state.stats, modesPlayed };
+        stats.favoriteMode = getFavoriteMode(stats)?.mode || null;
+        return { ...state, stats };
+    });
+}
+
 export function calculateExperience(won, score, difficulty, attempts, time) {
-    let exp = 0;
-    
-    // Base experience for playing
-    exp += 10;
-    
-    // Bonus for winning
+    let exp = 10; // base experience for playing
     if (won) {
         exp += 50;
-        
-        // Bonus for high score
         if (score > 1000) exp += 25;
         if (score > 2000) exp += 50;
         if (score > 3000) exp += 100;
-        
-        // Bonus for efficiency (fewer attempts)
         if (attempts <= 3) exp += 30;
         if (attempts <= 5) exp += 20;
         if (attempts <= 7) exp += 10;
-        
-        // Bonus for speed
         if (time < 30) exp += 20;
         if (time < 60) exp += 10;
     }
-    
     const difficultyMultipliers = { easy: 1, medium: 1.5, hard: 2, chaos: 3 };
     exp *= difficultyMultipliers[difficulty] || 1;
-    
     return Math.round(exp);
 }
 
-/**
- * Update player ranking and level
- * @param {number} experienceEarned - Experience points earned from the game
- */
 export function updateRanking(experienceEarned) {
     setGameState(state => {
-        const currentRanking = { ...defaultRanking, ...(state.stats.ranking || {}) };
-        const newTotalExp = currentRanking.totalExperience + experienceEarned;
-        
-        let newLevel = currentRanking.currentLevel;
-        for (let i = currentRanking.levelThresholds.length - 1; i >= 0; i--) {
-            if (newTotalExp >= currentRanking.levelThresholds[i]) {
-                newLevel = i + 1;
-                break;
-            }
+        const ranking = { ...createDefaultStats().ranking, ...(state.stats.ranking || {}) };
+        const newTotalExp = ranking.totalExperience + experienceEarned;
+        let newLevel = ranking.currentLevel;
+        for (let i = ranking.levelThresholds.length - 1; i >= 0; i--) {
+            if (newTotalExp >= ranking.levelThresholds[i]) { newLevel = i + 1; break; }
         }
-        
-        const newTitle = currentRanking.titles[Math.min(newLevel - 1, currentRanking.titles.length - 1)];
-        
-        return {
-            ...state,
-            stats: {
-                ...state.stats,
-                ranking: {
-                    ...currentRanking,
-                    currentLevel: newLevel,
-                    currentTitle: newTitle,
-                    totalExperience: newTotalExp
-                }
-            }
-        };
+        return { ...state, stats: { ...state.stats, ranking: {
+            ...ranking,
+            currentLevel: newLevel,
+            currentTitle: ranking.titles[Math.min(newLevel - 1, ranking.titles.length - 1)],
+            totalExperience: newTotalExp
+        } } };
     });
 }
 
-/**
- * Get calculated statistics for a specific mode and difficulty
- * @param {string} mode - Game mode
- * @param {string} difficulty - Game difficulty
- * @returns {object} Calculated statistics
- */
+/** Calculated stats; averageTime is wins-only (#24). */
 export function getCalculatedStats(mode, difficulty) {
     const state = getGameState();
-    const advancedStats = state.stats.advancedStats || {};
-    const stats = advancedStats[mode]?.[difficulty];
-
+    const stats = normalizeStats(state.stats).advancedStats[mode]?.[difficulty];
     if (!stats || stats.gamesPlayed === 0) {
-        return {
-            averageTime: 0,
-            averageAttempts: 0,
-            successRate: 0,
-            averageScore: 0
-        };
+        return { averageTime: 0, averageAttempts: 0, successRate: 0, averageScore: 0 };
     }
-
     return {
-        averageTime: Math.round(stats.totalTime / stats.gamesPlayed),
+        averageTime: stats.gamesWon > 0
+            ? Math.round((stats.totalWinTime || 0) / stats.gamesWon) : 0,
         averageAttempts: Math.round((stats.totalAttempts / stats.gamesPlayed) * 10) / 10,
         successRate: Math.round((stats.gamesWon / stats.gamesPlayed) * 100),
         averageScore: Math.round(stats.totalScore / stats.gamesPlayed)
@@ -226,72 +165,58 @@ export function getCalculatedStats(mode, difficulty) {
 }
 
 /**
- * Get all personal bests formatted for display
- * @returns {object} Formatted personal bests
+ * Personal Bests cards (#20/#22): every scored mode (10), never bot
+ * or practice, each exposing best score, best time and efficiency.
  */
 export function getFormattedPersonalBests() {
     const state = getGameState();
-    const bests = (state.stats && state.stats.personalBests) ? state.stats.personalBests : {};
+    const bests = normalizeStats(state.stats).personalBests;
     const formatted = {};
-    for (const [mode, modeBests] of Object.entries(bests)) {
+    for (const mode of PERSONAL_BEST_MODE_IDS) {
+        const b = bests[mode];
         formatted[mode] = {
-            bestScore: modeBests.bestScore === Infinity ? 'N/A' : modeBests.bestScore,
-            bestTime: (modeBests.bestTime === Infinity || modeBests.bestTime === null || modeBests.bestTime === undefined || modeBests.bestTime === 'N/A' || modeBests.bestTime === 0) ? '—' : `${modeBests.bestTime}s`,
-            bestEfficiency: modeBests.bestEfficiency === 0 ? 'N/A' : `${modeBests.bestEfficiency}%`
+            mode, label: MODES[mode].label, icon: MODES[mode].icon,
+            bestScore: (b.bestScore === Infinity || b.bestScore == null) ? 'N/A' : b.bestScore,
+            bestTime: (b.bestTime === Infinity || b.bestTime == null || b.bestTime === 0)
+                ? '—' : `${b.bestTime}s`,
+            bestTimeSeconds: (b.bestTime === Infinity || b.bestTime == null || b.bestTime === 0)
+                ? null : b.bestTime,
+            bestEfficiency: !b.bestEfficiency ? 'N/A' : `${b.bestEfficiency}%`,
+            bestEfficiencyValue: b.bestEfficiency || 0
         };
     }
     return formatted;
 }
+export function getPersonalBestCards() {
+    return Object.values(getFormattedPersonalBests());
+}
 
-/**
- * Get ranking progress information
- * @returns {object} Ranking progress data
- */
 export function getRankingProgress() {
     const state = getGameState();
-    const ranking = { ...defaultRanking, ...(state.stats.ranking || {}) };
+    const ranking = { ...createDefaultStats().ranking, ...(state.stats.ranking || {}) };
     const currentLevel = ranking.currentLevel;
-    const currentExp = ranking.totalExperience;
-    
     const currentThreshold = ranking.levelThresholds[currentLevel - 1] || 0;
-    
     const nextThreshold = ranking.levelThresholds[currentLevel] || currentThreshold;
-    
-    const expInCurrentLevel = currentExp - currentThreshold;
+    const expInCurrentLevel = ranking.totalExperience - currentThreshold;
     const expNeededForNextLevel = nextThreshold - currentThreshold;
-    const progressPercentage = expNeededForNextLevel > 0 ? 
-        Math.round((expInCurrentLevel / expNeededForNextLevel) * 100) : 100;
-    
     return {
         currentLevel,
         currentTitle: ranking.currentTitle,
-        totalExperience: currentExp,
+        totalExperience: ranking.totalExperience,
         expInCurrentLevel,
         expNeededForNextLevel,
-        progressPercentage,
+        progressPercentage: expNeededForNextLevel > 0
+            ? Math.round((expInCurrentLevel / expNeededForNextLevel) * 100) : 100,
         nextLevel: currentLevel + 1,
         nextTitle: ranking.titles[currentLevel] || ranking.currentTitle
     };
 }
 
-/**
- * Calculate efficiency score (0-100)
- * @param {number} attempts
- * @param {number} maxAttempts 
- * @param {number} time 
- * @param {number} difficulty 
- * @returns {number} 
- */
 export function calculateEfficiency(attempts, maxAttempts, time, difficulty) {
     const attemptEfficiency = Number.isFinite(maxAttempts) && maxAttempts > 0
-        ? Math.max(0, 100 - ((attempts / maxAttempts) * 100))
-        : 50;
-    
-    const timeEfficiency = Math.max(0, 100 - (time / 60) * 20); 
-    
+        ? Math.max(0, 100 - ((attempts / maxAttempts) * 100)) : 50;
+    const timeEfficiency = Math.max(0, 100 - (time / 60) * 20);
     const difficultyBonus = { easy: 0, medium: 5, hard: 10, chaos: 15 }[difficulty] || 0;
-    
     const efficiency = (attemptEfficiency * 0.7) + (timeEfficiency * 0.3) + difficultyBonus;
-    
     return Math.min(100, Math.max(0, Math.round(efficiency)));
-} 
+}

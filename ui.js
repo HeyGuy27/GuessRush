@@ -16,7 +16,7 @@ import {
     stopAllTimers
 } from './gameLogic.js';
 import { updateDifficultySettings } from './difficulty.js';
-import { escapeHtml } from './logic.js';
+import { escapeHtml, buildAchievementsPanelList, buildDailyShareText, dailyDateString, migrateAchievementTiers, migrateAchievementName, DAILY_ATTEMPTS } from './logic.js';
 import { 
     getFormattedPersonalBests, 
     getCalculatedStats, 
@@ -24,8 +24,9 @@ import {
 } from './statsManager.js';
 
 export const elements = {
-    gameMode: document.getElementById('gameMode'),
-    difficulty: document.getElementById('difficulty'),
+    modeCards: () => document.querySelectorAll('.mode-card[data-mode]'),
+    difficultyButtons: () => document.querySelectorAll('.difficulty-btn[data-difficulty]'),
+    difficultySelector: document.getElementById('difficultySelector'),
     attemptsLeft: document.getElementById('attemptsLeft'),
     numberRange: document.getElementById('numberRange'),
     guessInput: document.getElementById('guessInput'),
@@ -46,15 +47,126 @@ export const elements = {
     gameArea: document.querySelector('.game-area'),
 };
 
-export function initGame() { 
+// ---- shared UI helpers -------------------------------------------------
+export const MODE_LABELS = { classic:'Classic', chaos:'Chaos', math:'Math',
+    daily:'Daily', streak:'Streak', reverse:'Reverse', blitz:'Blitz',
+    sudden:'Sudden Death', breakthebot:'Break the Bot',
+    doublechaos:'Double Chaos', practice:'Practice' };
+export const SCORED_MODES = ['classic','chaos','math','daily','streak',
+    'reverse','blitz','sudden','breakthebot','doublechaos'];
+export function modeLabel(mode){ return MODE_LABELS[mode] ||
+    (mode ? mode.charAt(0).toUpperCase()+mode.slice(1) : 'Classic'); }
+function cap(v){ return v ? v.charAt(0).toUpperCase()+v.slice(1) : ''; }
+let lastResult = null;           // actual last finished game, for sharing
+let listenersInstalled = false;  // setupEventListeners runs exactly once
+
+// ---- modal manager (#59-62): one stack, one global key handler, focus
+// trap + return, Esc closes the topmost dialog. No per-open listeners,
+// so nothing accumulates across games.
+const modalStack = []; // {el, returnFocus, onClose}
+function focusableIn(el){
+    return [...el.querySelectorAll('button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
+        .filter(n => !n.classList.contains('hidden') && n.offsetParent !== null || n === document.activeElement);
+}
+export function openModalEl(el, { initialFocus=null, onClose=null }={}){
+    if(!el || modalStack.some(m=>m.el===el)) { if(el) el.classList.remove('hidden'); return; }
+    const returnFocus = document.activeElement;
+    el.classList.remove('hidden');
+    document.body.classList.add('modal-open');
+    modalStack.push({ el, returnFocus, onClose });
+    const target = initialFocus || focusableIn(el)[0];
+    if(target) setTimeout(()=>target.focus(), 0);
+}
+export function closeModalEl(el, { runOnClose=true }={}){
+    const idx = modalStack.findIndex(m=>m.el===el);
+    const entry = idx>=0 ? modalStack.splice(idx,1)[0] : null;
+    if(el) el.classList.add('hidden');
+    if(!modalStack.length) document.body.classList.remove('modal-open');
+    document.body.style.overflow='';
+    if(entry && runOnClose && entry.onClose) { entry.onClose(); return; }
+    const back = entry && entry.returnFocus;
+    if(back && back.focus && document.contains(back) && !back.disabled) back.focus();
+    else if(elements.guessInput && !elements.guessInput.disabled) elements.guessInput.focus();
+    else { const ng=document.getElementById('newGameBtn'); if(ng) ng.focus(); }
+}
+function closeTopModal(){ const top=modalStack[modalStack.length-1]; if(top) closeModalEl(top.el); return !!top; }
+function handleModalKeys(e){
+    const top = modalStack[modalStack.length-1];
+    if(!top) return false;
+    if(e.key==='Escape'){ e.preventDefault(); closeModalEl(top.el); return true; }
+    if(e.key==='Tab'){
+        const f = focusableIn(top.el); if(!f.length) return true;
+        const first=f[0], last=f[f.length-1];
+        if(e.shiftKey && (document.activeElement===first || !top.el.contains(document.activeElement))){
+            e.preventDefault(); last.focus();
+        } else if(!e.shiftKey && (document.activeElement===last || !top.el.contains(document.activeElement))){
+            e.preventDefault(); first.focus();
+        }
+        return true;
+    }
+    return false;
+}
+function gameInProgress(){
+    const st=getGameState();
+    return !st.gameOver && (st.guessHistory||[]).length>0;
+}
+function confirmAbandon(what){
+    return !gameInProgress() ||
+        confirm(`A game is in progress. ${what} will abandon it. Continue?`);
+}
+
+export function initGame() {
     loadFromLocalStorage();
-    setupEventListeners(); 
+    applyChallengeParams(); // #74 ?mode=&difficulty=&beat=
+    setupEventListeners();
     initToastContainer();
     updateUI();
+    syncModeAndDifficultyUI();
     updateModeExplanation();
     updateDifficultyExplanation();
     startNewGame();
     updateStatsDisplay();
+    updateDailyCountdown();
+    const banner = challengeBannerText();
+    if (banner) {
+        const el = document.getElementById('challengeBanner');
+        if (el) { el.textContent = banner; el.classList.remove('hidden'); }
+    }
+}
+let challengeBeat = null;
+let challengeSeed = null;
+function applyChallengeParams(){
+    try {
+        const q = new URLSearchParams(window.location.search);
+        const mode = q.get('mode'), diff = q.get('difficulty');
+        const beat = Number(q.get('beat'));
+        if (Number.isFinite(beat) && beat > 0) challengeBeat = beat;
+        const seed=q.get('seed'); if(seed) challengeSeed=seed;
+        const patch = {};
+        if (mode && MODE_LABELS[mode]) patch.gameMode = mode;
+        if (diff && ['easy','medium','hard','chaos'].includes(diff)) patch.difficulty = diff;
+        if (Object.keys(patch).length) {
+            setGameState(st => ({ ...st, ...patch }));
+            updateDifficultySettings();
+        }
+    } catch { /* malformed URL: play the default game */ }
+}
+function challengeBannerText(){
+    const st = getGameState();
+    const q = new URLSearchParams(window.location.search);
+    if (!q.get('mode') && !challengeBeat) return '';
+    return `🔗 Challenge: ${modeLabel(st.gameMode)} (${cap(st.difficulty)})` +
+        (challengeBeat ? ` — can you beat ${challengeBeat} points?` : ' — good luck!');
+}
+export function challengeLink(result = lastResult){
+    const st = getGameState();
+    const url = new URL(window.location.href.split('#')[0]);
+    url.search = '';
+    url.searchParams.set('mode', (result && result.mode) || st.gameMode);
+    url.searchParams.set('difficulty', (result && result.difficulty) || st.difficulty);
+    if (result && result.win && result.score) url.searchParams.set('beat', String(result.score));
+    url.searchParams.set('seed', challengeSeed || Math.random().toString(36).slice(2,10));
+    return url.toString();
 }
 
 /**
@@ -110,10 +222,10 @@ function loadFromLocalStorage() {
         setGameState(state => ({ ...state, stats: savedStats }));
     }
     if (savedAchievementsTiers) {
-        setGameState(state => ({ ...state, achievementsTiers: savedAchievementsTiers }));
+        setGameState(state => ({ ...state, achievementsTiers: migrateAchievementTiers(savedAchievementsTiers) }));
     }
     if (savedAchievements) {
-        setGameState(state => ({ ...state, achievements: new Set(savedAchievements) }));
+        setGameState(state => ({ ...state, achievements: new Set(savedAchievements.map(migrateAchievementName)) }));
     }
     if (savedEasterEggs) {
         setGameState(state => ({ ...state, easterEggs: savedEasterEggs }));
@@ -122,8 +234,9 @@ function loadFromLocalStorage() {
         document.documentElement.setAttribute('data-theme', savedTheme);
         updateThemeButtons(savedTheme);
     } else {
-        document.documentElement.setAttribute('data-theme', 'light');
-        updateThemeButtons('light');
+        const firstTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', firstTheme);
+        updateThemeButtons(firstTheme);
     }
 }
 
@@ -138,8 +251,13 @@ export function saveToLocalStorage() {
 }
 
 export function setupEventListeners() {
-    elements.gameMode.addEventListener('change', handleGameModeChange);
-    elements.difficulty.addEventListener('change', handleDifficultyChange);
+    if (listenersInstalled) return; // #61: never accumulate listeners
+    listenersInstalled = true;
+    elements.modeCards().forEach(card =>
+        card.addEventListener('click', () => handleGameModeChange(card.dataset.mode)));
+    elements.difficultyButtons().forEach(btn =>
+        btn.addEventListener('click', () => handleDifficultyChange(btn.dataset.difficulty)));
+    setupHelpAndSettings();
     elements.submitGuess.addEventListener('click', handleGuess);
     elements.helpButton.addEventListener('click', handleHelp);
     elements.themeLight.addEventListener('click', () => setTheme('light'));
@@ -151,114 +269,175 @@ export function setupEventListeners() {
     elements.guessInput.addEventListener('keypress', (e) => {
         if (e.key === 'Enter') handleGuess();
     });
-    
-
+    elements.guessInput.addEventListener('input', () => setGuessError(''));
+    // Permanent New Game (#45) + challenge link (#74)
+    const newGameBtn = document.getElementById('newGameBtn');
+    if (newGameBtn) newGameBtn.addEventListener('click', () => {
+        if (!confirmAbandon('Starting a new game')) return;
+        closeTopModal();
+        startNewGame();
+        if (elements.guessInput && !elements.guessInput.disabled) elements.guessInput.focus();
+    });
+    const challengeBtn = document.getElementById('challengeFriendBtn');
+    if (challengeBtn) challengeBtn.addEventListener('click', () => copyChallengeLink());
+    // Math hints minimize (#4): toggle, works only inside Math mode box
+    const minBtn = document.getElementById('minimizeMathHints');
+    if (minBtn) minBtn.addEventListener('click', () => {
+        const box = document.getElementById('mathHintsInfo');
+        if (!box) return;
+        const minimized = box.classList.toggle('minimized');
+        minBtn.textContent = minimized ? '+' : '−';
+        minBtn.setAttribute('aria-expanded', String(!minimized));
+        minBtn.setAttribute('aria-label', minimized ? 'Show math hints' : 'Hide math hints');
+        minBtn.title = minimized ? 'Show hints' : 'Hide hints';
+    });
     const openPanelBtn = document.getElementById('openAchievementsPanel');
     const closePanelBtn = document.getElementById('closeAchievementsPanel');
     const panelModal = document.getElementById('achievementsPanelModal');
     if (openPanelBtn && closePanelBtn && panelModal) {
         openPanelBtn.addEventListener('click', () => {
-            panelModal.classList.remove('hidden');
             renderAchievementsPanel();
-            closePanelBtn.focus();
+            openModalEl(panelModal, { initialFocus: closePanelBtn });
         });
-        closePanelBtn.addEventListener('click', () => {
-            panelModal.classList.add('hidden');
-        });
+        closePanelBtn.addEventListener('click', () => closeModalEl(panelModal));
+        panelModal.addEventListener('click', (e) => { if (e.target === panelModal) closeModalEl(panelModal); });
     }
     const openPersonalStatsBtn = document.getElementById('openPersonalStats');
     const closePersonalStatsBtn = document.getElementById('closePersonalStats');
     const personalStatsModal = document.getElementById('personalStatsModal');
     if (openPersonalStatsBtn && closePersonalStatsBtn && personalStatsModal) {
         openPersonalStatsBtn.addEventListener('click', () => {
-            personalStatsModal.classList.remove('hidden');
             renderPersonalStats();
-            closePersonalStatsBtn.focus();
+            openModalEl(personalStatsModal, { initialFocus: closePersonalStatsBtn });
         });
-        closePersonalStatsBtn.addEventListener('click', () => {
-            personalStatsModal.classList.add('hidden');
+        closePersonalStatsBtn.addEventListener('click', () => closeModalEl(personalStatsModal));
+        personalStatsModal.addEventListener('click', (e) => { if (e.target === personalStatsModal) closeModalEl(personalStatsModal); });
+    }
+    // Timer modes: gameLogic used to call window.updateUI (#92 removed).
+    // UI now listens for an event AND polls timeLeft changes itself, so
+    // countdowns keep rendering with no globals and no logic change.
+    window.addEventListener('guessrush:update-ui', () => updateUI());
+    let lastTimeLeft = undefined, lastMode = '';
+    setInterval(() => {
+        const st = getGameState();
+        if (['blitz','chaos','doublechaos'].includes(st.gameMode) &&
+            (st.timeLeft !== lastTimeLeft || st.gameMode !== lastMode)) {
+            lastTimeLeft = st.timeLeft; lastMode = st.gameMode; updateUI();
+        }
+        updateDailyCountdown();
+    }, 500);
+    document.addEventListener('keydown', (e) => {
+        if (handleModalKeys(e)) return; // Esc/Tab inside any dialog (#59/60)
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        const target = e.target;
+        const typing = target && (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' ||
+            target.isContentEditable);
+        if (e.key === 'Escape') {
+            if (elements.guessInput && !elements.guessInput.disabled) {
+                elements.guessInput.value = '';
+                setGuessError('');
+                elements.guessInput.focus();
+            }
+            return;
+        }
+        if (typing && !(target.id === 'guessInput' && ['?', 'h', 'H', 't', 'T'].includes(e.key))) return;
+        const themes = ['light', 'dark', 'neon', 'pastel'];
+        if (e.key >= '1' && e.key <= '4') {
+            setTheme(themes[Number(e.key) - 1]);
+        } else if (e.key === '?') {
+            openModal('helpModal');
+        } else if (e.key === 'h' || e.key === 'H') {
+            handleHelp();
+        } else if (e.key === 't' || e.key === 'T') {
+            const current = document.documentElement.getAttribute('data-theme') || 'light';
+            setTheme(themes[(themes.indexOf(current) + 1) % themes.length]);
+        }
+    });
+}
+export function setGuessError(message){
+    const err = document.getElementById('guessError');
+    if (elements.guessInput) elements.guessInput.setAttribute('aria-invalid', message ? 'true' : 'false');
+    if (err) { err.textContent = message || ''; err.classList.toggle('hidden', !message); }
+}
+function toastStack(){
+    let c = document.getElementById('achievement-notifications');
+    if (!c) {
+        c = document.createElement('div');
+        c.id = 'achievement-notifications';
+        c.className = 'toast-stack';
+        c.setAttribute('role', 'status');
+        c.setAttribute('aria-live', 'polite');
+        document.body.appendChild(c);
+    }
+    return c;
+}
+export function updateDailyCountdown(){
+    // #57: Daily resets at midnight UTC; show countdown + that moment
+    // in the player's local time.
+    const now = new Date();
+    const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    const ms = Math.max(0, next - now.getTime());
+    const h = Math.floor(ms/3600000), m = Math.floor(ms%3600000/60000), sec = Math.floor(ms%60000/1000);
+    const countdown = `${h}h ${String(m).padStart(2,'0')}m ${String(sec).padStart(2,'0')}s`;
+    const local = new Date(next).toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+    for (const id of ['dailyCountdown','dailyCountdownModal']) {
+        const el=document.getElementById(id); if(el) el.textContent=countdown;
+    }
+    for (const id of ['dailyResetLocal','dailyResetLocalModal']) {
+        const el=document.getElementById(id); if(el) el.textContent=local;
+    }
+}
+
+function openModal(id) {
+    const modal = document.getElementById(id);
+    if (modal) openModalEl(modal);
+}
+function closeHelpAndSettings() {
+    for (const id of ['helpModal', 'settingsModal']) {
+        const modal = document.getElementById(id);
+        if (modal && !modal.classList.contains('hidden')) closeModalEl(modal);
+    }
+}
+function setupHelpAndSettings() {
+    const on = (id, fn) => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('click', fn);
+    };
+    on('openHelp', () => openModal('helpModal'));
+    on('closeHelp', closeHelpAndSettings);
+    on('openSettings', () => openModal('settingsModal'));
+    on('closeSettings', closeHelpAndSettings);
+    on('changeNameSettings', () => {
+        closeHelpAndSettings();
+        showPlayerNameModal(false);
+    });
+    for (const id of ['helpModal', 'settingsModal']) {
+        const modal = document.getElementById(id);
+        if (modal) modal.addEventListener('click', (e) => {
+            if (e.target === modal) closeModalEl(modal);
         });
     }
-    
-    window.addEventListener('newDiscovery', (event) => {
-        const { id, message } = event.detail;
-        const notification = document.createElement('div');
-        notification.className = 'new-discovery-notification';
-        notification.innerHTML = `
-            <div class="new-discovery-icon">🎉</div>
-            <div class="new-discovery-content">
-                <div class="new-discovery-title">New Discovery!</div>
-                <div class="new-discovery-message">${message}</div>
-            </div>
-        `;
-        document.body.appendChild(notification);
-        
-        setTimeout(() => {
-            notification.classList.add('show');
-        }, 10);
-        
-        setTimeout(() => {
-            notification.classList.add('fade-out');
-            setTimeout(() => {
-                if (notification.parentNode) {
-                    notification.parentNode.removeChild(notification);
-                }
-            }, 500);
-        }, 4000);
-        
-        const content = document.getElementById('personalStatsContent');
-        if (content && !personalStatsModal.classList.contains('hidden')) {
-            const discoveriesTab = content.querySelector('#tab-discoveries');
-            if (discoveriesTab) {
-                discoveriesTab.innerHTML = renderDiscoveries();
-                const newCard = discoveriesTab.querySelector(`[data-egg-id="${id}"]`);
-                if (newCard) {
-                    newCard.classList.add('new-discovery');
-                    setTimeout(() => {
-                        newCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    }, 100);
-                }
-            }
-        }
+}
+
+/** Reflect state.mode/difficulty on the cards/buttons + visibility. */
+export function syncModeAndDifficultyUI() {
+    const state = getGameState();
+    elements.modeCards().forEach(card => {
+        const active = card.dataset.mode === state.gameMode;
+        card.classList.toggle('active', active);
+        card.setAttribute('aria-pressed', String(active));
     });
-    document.addEventListener('keydown', (e) => {
-        if (e.ctrlKey || e.metaKey) {
-            switch(e.key) {
-                case '1':
-                    e.preventDefault();
-                    setTheme('light');
-                    break;
-                case '2':
-                    e.preventDefault();
-                    setTheme('dark');
-                    break;
-                case '3':
-                    e.preventDefault();
-                    setTheme('neon');
-                    break;
-                case '4':
-                    e.preventDefault();
-                    setTheme('pastel');
-                    break;
-                case 'r':
-                    if (e.shiftKey) {
-                        e.preventDefault();
-                        handleResetStats();
-                    }
-                    break;
-                case 'a':
-                    if (e.shiftKey) {
-                        e.preventDefault();
-                        handleResetAchievements();
-                    }
-                    break;
-            }
-        }
-        if (e.key === 'Escape') {
-            elements.guessInput.value = '';
-            elements.guessInput.focus();
-        }
+    elements.difficultyButtons().forEach(btn => {
+        const active = btn.dataset.difficulty === state.difficulty;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', String(active));
     });
+    // Difficulty has no effect in Daily (fixed for everyone) or Streak.
+    const hideDiff = state.gameMode === 'daily' || state.gameMode === 'streak';
+    if (elements.difficultySelector) elements.difficultySelector.classList.toggle('hidden', hideDiff);
+    const diffExp = document.getElementById('difficultyExplanation');
+    if (diffExp && hideDiff) diffExp.classList.add('hidden');
 }
 
 export function setTheme(theme) {
@@ -269,17 +448,23 @@ export function setTheme(theme) {
 }
 
 function updateThemeButtons(activeTheme) {
-    ['themeLight', 'themeDark', 'themeNeon', 'themePastel'].forEach(id => {
-        const btn = document.getElementById(id);
-        if (btn) btn.classList.remove('active');
-    });
-    const activeButton = document.getElementById('theme' + activeTheme.charAt(0).toUpperCase() + activeTheme.slice(1));
-    if (activeButton) activeButton.classList.add('active');
+    // #44/#64: emphasis class + aria-pressed on the active theme only.
+    for (const theme of ['light','dark','neon','pastel']) {
+        const btn = document.getElementById('theme' + cap(theme));
+        if (!btn) continue;
+        const active = theme === activeTheme;
+        btn.classList.toggle('active', active);
+        btn.classList.toggle('theme-btn--active', active);
+        btn.setAttribute('aria-pressed', String(active));
+    }
 }
 
-function handleGameModeChange() {
-    setGameState(state => ({ ...state, gameMode: elements.gameMode.value, difficulty: 'easy' }));
-    updateDifficultyDropdownForMode(elements.gameMode.value);
+function handleGameModeChange(mode) {
+    if (!mode || mode === getGameState().gameMode) { syncModeAndDifficultyUI(); return; }
+    // #34: confirm abandoning a game in progress; difficulty is kept
+    // in state untouched (Daily/Streak merely hide its selector).
+    if (!confirmAbandon(`Switching to ${modeLabel(mode)}`)) { syncModeAndDifficultyUI(); return; }
+    setGameState(state => ({ ...state, gameMode: mode }));
     stopAllTimers();
     updateDifficultySettings();
     startNewGameWithTransition();
@@ -289,8 +474,10 @@ function handleGameModeChange() {
     updateStatsDisplay();
 }
 
-function handleDifficultyChange() {
-    setGameState(state => ({ ...state, difficulty: elements.difficulty.value }));
+function handleDifficultyChange(difficulty) {
+    if (!difficulty || difficulty === getGameState().difficulty) { syncModeAndDifficultyUI(); return; }
+    if (!confirmAbandon(`Switching difficulty to ${cap(difficulty)}`)) { syncModeAndDifficultyUI(); return; }
+    setGameState(state => ({ ...state, difficulty }));
     updateDifficultySettings();
     startNewGameWithTransition();
     updateDifficultyExplanation();
@@ -340,10 +527,11 @@ export function updateUI() {
     } else {
         updateTimerCircle(null, null);
     }
+    const attemptsLine = document.getElementById('attemptsLine');
     if (state.gameMode === 'practice' || state.gameMode === 'breakthebot') {
-        elements.attemptsLeft.parentElement.style.display = 'none';
+        if (attemptsLine) attemptsLine.classList.add('hidden');
     } else {
-        elements.attemptsLeft.parentElement.style.display = '';
+        if (attemptsLine) attemptsLine.classList.remove('hidden');
         if (elements.attemptsLeft) {
             if (state.gameMode === 'sudden') {
                 elements.attemptsLeft.textContent = '1 attempt';
@@ -356,12 +544,10 @@ export function updateUI() {
         elements.numberRange.textContent = `${state.minRange}-${state.maxRange}`;
     }
     updateDailyChallengeInfo();
-    // Daily is fixed for everyone: difficulty cannot change it.
-    if (elements.difficulty) elements.difficulty.disabled = state.gameMode === 'daily';
+    updateMathHintsInfo();
+    updateRangeBar();
+    syncModeAndDifficultyUI();
     updateStatsDisplay();
-    elements.difficulty.parentElement.style.display = '';
-    const diffExp = document.getElementById('difficultyExplanation');
-    if (diffExp) diffExp.style.display = '';
     const streakProgressContainer = document.getElementById('streakProgressContainer');
     const streakProgressLabel = document.getElementById('streakProgressLabel');
     const streakProgressFill = document.getElementById('streakProgressFill');
@@ -369,8 +555,8 @@ export function updateUI() {
         if (streakProgressContainer) streakProgressContainer.classList.remove('hidden');
         const current = state.streakCurrent || 0;
         const max = 12;
-        if (streakProgressLabel) streakProgressLabel.textContent = `Streak: ${current}/${max}`;
-        if (streakProgressFill) streakProgressFill.style.width = `${(current / max) * 100}%`;
+        if (streakProgressLabel) streakProgressLabel.textContent = `Streak round ${Math.min(current + 1, max)} of ${max} — ${current} won, win to advance`;
+        if (streakProgressFill) streakProgressFill.style.setProperty('--streak-fill', `${(current / max) * 100}%`);
     } else {
         if (streakProgressContainer) streakProgressContainer.classList.add('hidden');
     }
@@ -379,6 +565,44 @@ export function updateUI() {
         elements.guessInput.min = state.minRange;
         elements.guessInput.max = state.maxRange;
     }
+}
+
+export function possibleRange(){
+    const st = getGameState();
+    let lo = st.minRange, hi = st.maxRange;
+    // Chaos secrets move, so past directions no longer bound the secret.
+    if (st.gameMode === 'chaos' || st.gameMode === 'doublechaos') return { lo, hi, moving:true };
+    for (const g of st.guessHistory || []) {
+        if (g.direction === 'higher') lo = Math.max(lo, g.value + 1);
+        else if (g.direction === 'lower') hi = Math.min(hi, g.value - 1);
+        else if (g.heat === 'correct' || g.type === 'correct') { lo = hi = g.value; }
+    }
+    if (lo > hi) { lo = st.minRange; hi = st.maxRange; }
+    return { lo, hi, moving:false };
+}
+export function updateRangeBar(){
+    const st = getGameState();
+    const bar = document.getElementById('rangeBar');
+    if (!bar) return;
+    const { lo, hi, moving } = possibleRange();
+    const span = Math.max(1, st.maxRange - st.minRange);
+    const left = ((lo - st.minRange) / span) * 100;
+    const width = Math.max(1.5, ((hi - lo) / span) * 100);
+    const fill = document.getElementById('rangeBarFill');
+    if (fill) {
+        fill.style.setProperty('--range-left', `${left}%`);
+        fill.style.setProperty('--range-width', `${width}%`);
+    }
+    const lowEl=document.getElementById('rangeBarLow'), highEl=document.getElementById('rangeBarHigh');
+    if (lowEl) lowEl.textContent = st.minRange;
+    if (highEl) highEl.textContent = st.maxRange;
+    const text = moving
+        ? `Range: ${st.minRange}–${st.maxRange} (secret moves — range does not narrow)`
+        : `Possible range: ${lo}–${hi}`;
+    const textEl=document.getElementById('rangeBarText');
+    if (textEl) textEl.textContent = text;
+    bar.setAttribute('aria-label', text);
+    bar.classList.toggle('range-bar--narrowed', !moving && (lo>st.minRange || hi<st.maxRange));
 }
 
 export function updateStatsDisplay() {
@@ -419,7 +643,7 @@ export function updateStatsDisplay() {
                 <div class="stat-value">${state.stats.totalAttempts || 0}</div>
             </div>
             <div class="stat-item">
-                <div class="stat-label">Avg Win Time</div>
+                <div class="stat-label">Average Win Time</div>
                 <div class="stat-value">${state.stats.avgWinTime ? Math.round(state.stats.avgWinTime) : 0}s</div>
             </div>
         </div>
@@ -431,13 +655,22 @@ export function updateAchievementsDisplay() {
     const state = getGameState();
     const achievementsList = elements.achievementsList;
     if (!achievementsList) return;
-    const earned = state.achievementsEarnedThisRound;
+    // Show every achievement ever earned, not only this round's: a new
+    // round clears achievementsEarnedThisRound, and the panel used to
+    // claim "none earned" right after the player unlocked some.
+    const earned = buildAchievementsPanelList(
+        state.achievementsTiers, state.achievementsEarnedThisRound);
     achievementsList.innerHTML = '';
-    if (!earned || earned.length === 0) {
-        achievementsList.innerHTML = `<div class="no-achievements">No achievements earned this round yet.<br>Try to unlock one!</div>`;
+    const section = document.getElementById('achievementsSection');
+    if (earned.length === 0) {
+        achievementsList.innerHTML = '';
+        if (section) section.classList.add('hidden'); // #39 no empty bar
         return;
     }
-    for (const { name, tier } of earned) {
+    if (section) section.classList.remove('hidden');
+    const newCount = earned.filter(a => a.isNew).length;
+    achievementsList.innerHTML = `<div class="achievements-summary">${earned.length} unlocked${newCount ? ` · ${newCount} new this round` : ''}</div>`;
+    for (const { name, tier, isNew } of earned) {
         const icon = tierIcons[tier] || '';
         const color = tierColors[tier] || '#fff';
         const desc = getAchievementDescription(name, tier);
@@ -446,15 +679,15 @@ export function updateAchievementsDisplay() {
         else if (tier === 'silver') bgColor = 'rgba(176,176,176,0.13)';
         else if (tier === 'gold') bgColor = 'rgba(255,215,0,0.13)';
         else if (tier === 'platinum') bgColor = 'rgba(0,230,230,0.13)';
-        achievementsList.innerHTML += `<div class="achievement-earned" style="border-left:4px solid ${color};background:${bgColor};border-radius:12px;padding:1em 1.2em;margin:0.5em 0;display:flex;flex-direction:column;gap:0.2em;"><span class="ach-icon">${icon}</span> <b>${escapeHtml(name)}</b> <span class="tier-label" style="color:${color}">${tier ? tier.charAt(0).toUpperCase() + tier.slice(1) : ''}</span><br><span class="ach-desc">${escapeHtml(desc)}</span></div>`;
+        achievementsList.innerHTML += `<div class="achievement-earned achievement-earned--${tier || 'none'}" data-tier="${tier || ''}"><span class="ach-icon">${icon}</span> <b>${escapeHtml(name)}</b> <span class="tier-label tier-label--${tier || 'none'}">${tier ? cap(tier) : ''}</span>${isNew ? ' <span class="ach-new-badge">NEW</span>' : ''}<br><span class="ach-desc">${escapeHtml(desc)}</span></div>`;
     }
 }
 
 export function displayFeedbackMessage(message, type) {
     const feedbackElement = elements.feedbackMessage;
+    if (!feedbackElement) return;
     feedbackElement.innerHTML = message;
-    
-    feedbackElement.parentElement.className = 'feedback-area';
+    feedbackElement.parentElement.className = 'feedback-area' + (message ? '' : ' is-empty');
     
     feedbackElement.parentElement.classList.add(`feedback-${type}`);
     feedbackElement.parentElement.classList.add('bounce');
@@ -465,85 +698,52 @@ export function displayFeedbackMessage(message, type) {
 }
 
 export function showAchievementNotification(achievement, tier = null) {
+    // #16: every toast type appends to ONE flex-column stack above the
+    // modals, so unlocks/easter-eggs/meta never overlap each other.
+    const container = toastStack();
     const notification = document.createElement('div');
-    notification.className = 'achievement-notification';
-    
+    notification.className = 'achievement-notification toast-stacked';
     const icon = tier ? tierIcons[tier] : '🏆';
-    const tierText = tier ? ` (${tier.charAt(0).toUpperCase() + tier.slice(1)})` : '';
-    
+    const tierText = tier ? ` (${cap(tier)})` : '';
     notification.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <span style="font-size: 1.5rem;">${icon}</span>
-            <div>
-                <div style="font-weight: bold;">${escapeHtml(achievement)}${tierText}</div>
-                <div style="font-size: 0.9rem; opacity: 0.9;">
-                    ${escapeHtml(getAchievementDescription(achievement, tier))}
-                </div>
+        <div class="ach-notif-row">
+            <span class="ach-notif-icon">${icon}</span>
+            <div class="ach-notif-body">
+                <div class="ach-notif-title">🏆 Achievement unlocked: ${escapeHtml(achievement)}${tierText}</div>
+                <div class="ach-notif-desc">${escapeHtml(getAchievementDescription(achievement, tier))}</div>
             </div>
-        </div>
-    `;
-    
-    document.body.appendChild(notification);
-    
+            <button type="button" class="ach-notif-close" aria-label="Dismiss achievement notification">×</button>
+        </div>`;
+    container.appendChild(notification);
     notification.classList.add('bounce');
-    
-    setTimeout(() => {
-        notification.style.animation = 'slideIn 0.4s ease-out reverse';
-        setTimeout(() => {
-            if (notification.parentNode) {
-                notification.parentNode.removeChild(notification);
-            }
-        }, 400);
-    }, 4000);
+    const dismiss = () => notification.remove();
+    notification.querySelector('.ach-notif-close').addEventListener('click', dismiss);
+    setTimeout(dismiss, 8000);
 }
 
 export function showEasterEgg(message) {
     if (!message) return;
-    
-    const container = document.getElementById('toast-container');
-    if (!container) {
-        initToastContainer();
-        return showEasterEgg(message);
-    }
-    
+    const container = document.getElementById('toast-container') || toastStack();
     const toast = document.createElement('div');
-    toast.className = 'easter-egg-toast';
-    
+    toast.className = 'easter-egg-toast toast-stacked';
     const messageSpan = document.createElement('span');
     messageSpan.className = 'toast-message';
     messageSpan.textContent = message;
-    
     const closeBtn = document.createElement('button');
     closeBtn.className = 'toast-close';
-    closeBtn.innerHTML = '×';
+    closeBtn.textContent = '×';
     closeBtn.setAttribute('aria-label', 'Close notification');
     closeBtn.setAttribute('type', 'button');
-    
-    toast.appendChild(messageSpan);
-    toast.appendChild(closeBtn);
+    toast.append(messageSpan, closeBtn);
     container.appendChild(toast);
-    
-    setTimeout(() => {
-        toast.style.opacity = '1';
-        toast.style.transform = 'translateY(0)';
-    }, 10);
-    
-    const removeToast = () => {
-        toast.style.opacity = '0';
-        toast.style.transform = 'translateX(100%)';
-        setTimeout(() => {
-            if (toast.parentNode) {
-                toast.parentNode.removeChild(toast);
-            }
-        }, 300);
-    };
-    
+    requestAnimationFrame(() => toast.classList.add('toast-visible'));
+    let timer = setTimeout(removeToast, 4000);
+    function removeToast() {
+        clearTimeout(timer);
+        toast.classList.add('toast-leaving');
+        setTimeout(() => toast.remove(), 300);
+    }
     closeBtn.addEventListener('click', removeToast);
-    
-    const autoDismissTimer = setTimeout(removeToast, 4000);
-    closeBtn.addEventListener('click', () => {
-        clearTimeout(autoDismissTimer);
-    });
 }
 
 export const displayEasterEgg = showEasterEgg;
@@ -556,61 +756,29 @@ export const displayEasterEgg = showEasterEgg;
  */
 export function showMetaAchievement(title, message, isGrand = false) {
     const notification = document.createElement('div');
-    notification.className = 'meta-achievement-notification';
-    
+    notification.className = 'meta-achievement-notification toast-stacked' +
+        (isGrand ? ' grand-achievement' : '');
     notification.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <span style="font-size: 2rem;">👑</span>
-            <div>
-                <div style="font-weight: bold; font-size: 1.1rem;">${title}</div>
-                <div style="font-size: 0.9rem; opacity: 0.9;">${message}</div>
+        <div class="ach-notif-row">
+            <span class="meta-notif-icon">👑</span>
+            <div class="ach-notif-body">
+                <div class="meta-notif-title">${escapeHtml(title)}</div>
+                <div class="ach-notif-desc">${escapeHtml(message)}</div>
             </div>
-        </div>
-    `;
-    
-    document.body.appendChild(notification);
-    
+        </div>`;
+    toastStack().appendChild(notification);
     if (isGrand) {
-        notification.classList.add('grand-achievement');
-        
-        setTimeout(() => {
-            triggerConfetti();
-            
-            const flash = document.createElement('div');
-            flash.style.position = 'fixed';
-            flash.style.top = '0';
-            flash.style.left = '0';
-            flash.style.width = '100%';
-            flash.style.height = '100%';
-            flash.style.backgroundColor = 'rgba(255, 215, 0, 0.3)';
-            flash.style.pointerEvents = 'none';
-            flash.style.zIndex = '9998';
-            flash.style.animation = 'flash 0.5s ease-out';
-            
-            document.body.appendChild(flash);
-            
-            setTimeout(() => {
-                if (flash.parentNode) {
-                    flash.parentNode.removeChild(flash);
-                }
-            }, 500);
-        }, 300);
+        triggerConfetti();
+        const flash = document.createElement('div');
+        flash.className = 'grand-flash';
+        document.body.appendChild(flash);
+        setTimeout(() => flash.remove(), 500);
     }
-    
     notification.classList.add('bounce');
-    
     setTimeout(() => {
-        notification.style.animation = 'slideIn 0.4s ease-out reverse';
-        setTimeout(() => {
-            if (notification.parentNode) {
-                notification.parentNode.removeChild(notification);
-            }
-        }, 400);
+        notification.classList.add('toast-leaving');
+        setTimeout(() => notification.remove(), 400);
     }, 5000);
-}
-
-if (typeof window !== 'undefined') {
-    window.showMetaAchievement = showMetaAchievement;
 }
 
 export function triggerConfetti() {
@@ -664,7 +832,7 @@ export function showVictoryAnimation() {
     victoryElement.classList.remove('hidden');
     victoryElement.innerHTML = '🎉 You Win! 🎉';
     
-    victoryElement.style.animation = 'bounce 1s ease, victoryFlash 0.7s linear';
+    victoryElement.classList.add('victory-animation--play');
     
     triggerConfetti();
 
@@ -673,40 +841,33 @@ export function showVictoryAnimation() {
     }, 3000);
 }
 
+function historyItemHtml(item, prefix=''){
+    const heat = item.heat || item.type || 'neutral';
+    const dir = item.direction === 'higher' ? '⬆️ higher'
+        : item.direction === 'lower' ? '⬇️ lower' : '';
+    const label = `${prefix}${item.value}, ${heat}${dir ? ', try ' + item.direction : ''}`;
+    return `<span class="guess-item heat-${heat}" role="listitem" aria-label="${label}" title="${label}">` +
+        `<span class="guess-value">${item.value}</span> ` +
+        `<span class="guess-heat-label">${heat}</span>` +
+        (dir ? ` <span class="guess-direction">${dir}</span>` : '') + `</span>`;
+}
 export function updateGuessHistoryDisplay() {
     const historyDiv = document.getElementById('guessHistory');
-    if (!historyDiv) return; 
+    if (!historyDiv) return;
     const history = getGuessHistory();
-    if (history.length === 0) { 
-        historyDiv.innerHTML = ''; 
-        return;
-    }
-    historyDiv.innerHTML = history.map(item => {
-        let cls = 'guess-item';
-        if (item.type === 'correct') cls += ' correct';
-        else if (item.type === 'hot') cls += ' hot';
-        else if (item.type === 'cold') cls += ' cold';
-        else if (item.type === 'neutral') cls += ' neutral';
-        return `<span class="${cls}">${item.value}</span>`;
-    }).join('');
+    historyDiv.classList.toggle('hidden', history.length === 0);
+    historyDiv.innerHTML = history.map(item => historyItemHtml(item)).join('');
+    updateRangeBar();
 }
-
 export function updateBotGuessHistoryDisplay() {
     const historyDiv = document.getElementById('botGuessHistory');
     if (!historyDiv) return;
     const state = getGameState();
-    if (!state.botGuesses || state.botGuesses.length === 0) {
-        historyDiv.innerHTML = '';
-        return;
-    }
-    historyDiv.innerHTML = state.botGuesses.map(item => {
-        let cls = 'guess-item';
-        if (item.type === 'correct') cls += ' correct';
-        else if (item.type === 'hot') cls += ' hot';
-        else if (item.type === 'cold') cls += ' cold';
-        else if (item.type === 'neutral') cls += ' neutral';
-        return `<span class="${cls}">${item.value}</span>`;
-    }).join('');
+    const bot = state.botGuesses || [];
+    historyDiv.classList.toggle('hidden', bot.length === 0);
+    historyDiv.innerHTML = bot.length
+        ? `<span class="bot-history-label">Bot:</span>` + bot.map(i => historyItemHtml(i, 'Bot ')).join('')
+        : '';
 }
 
 export function updateModeExplanation() {
@@ -715,7 +876,7 @@ export function updateModeExplanation() {
     const el = document.getElementById('modeExplanation');
     if (el) {
         el.textContent = explanation;
-        el.style.display = '';
+        el.classList.toggle('hidden', !explanation);
     }
 }
 
@@ -723,9 +884,10 @@ export function updateDifficultyExplanation() {
     const state = getGameState();
     const explanation = getDifficultyExplanation(state.difficulty, state.gameMode);
     const el = document.getElementById('difficultyExplanation');
+    const hideDiff = state.gameMode === 'daily' || state.gameMode === 'streak';
     if (el) {
         el.textContent = explanation;
-        el.style.display = '';
+        el.classList.toggle('hidden', !explanation || hideDiff);
     }
 }
 
@@ -760,47 +922,45 @@ export function showPlayerNameModal(initial = false) {
     const modal = document.getElementById('playerNameModal');
     const input = document.getElementById('playerNameInputModal');
     const saveBtn = document.getElementById('savePlayerNameBtn');
-    modal.classList.remove('hidden');
+    const skipBtn = document.getElementById('skipPlayerNameBtn');
+    if (!modal || !input || !saveBtn) return;
     input.value = getItem('guessRushPlayerName') || '';
-    input.focus();
+    if (skipBtn) skipBtn.onclick = () => {
+        setItem('guessRushNameSkipped', true);
+        closeModalEl(modal);
+    };
     saveBtn.onclick = () => {
-        let name = input.value.trim();
-        if (!name) name = 'Player 1';
-        setItem('guessRushPlayerName', name);
-        modal.classList.add('hidden');
-        updatePlayerNameDisplay();
-        updateStatsDisplay();
-        if (initial) showWelcomeBack(name, true);
+        const name = input.value.trim();
+        if (name) {
+            setItem('guessRushPlayerName', name);
+            updatePlayerNameDisplay();
+            updateStatsDisplay();
+            updatePlayerProfile();
+        }
+        closeModalEl(modal);
+        if (name && initial) showWelcomeBack(name, true);
     };
     input.onkeypress = (e) => { if (e.key === 'Enter') saveBtn.click(); };
+    openModalEl(modal, { initialFocus: input });
 }
 
 export function updatePlayerNameDisplay() {
-    const name = getItem('guessRushPlayerName') || 'Player 1';
+    const name = getItem('guessRushPlayerName') || '';
     const el = document.getElementById('playerNameDisplay');
-    if (el) el.innerHTML = `👤 <b>${escapeHtml(name)}</b> <button id="changePlayerNameBtn" title="Change name" style="font-size:0.9em;margin-left:0.5em;">✏️</button>`;
-    setTimeout(() => {
-        const btn = document.getElementById('changePlayerNameBtn');
-        if (btn) btn.onclick = () => showPlayerNameModal(false);
-    }, 0);
+    if (!el) return;
+    el.classList.toggle('hidden', !name);
+    if (!name) { el.innerHTML = ''; return; }
+    el.innerHTML = `👤 <b>${escapeHtml(name)}</b> <button id="changePlayerNameBtn" class="change-name-btn" title="Change name" aria-label="Change name">✏️</button>`;
+    const btn = document.getElementById('changePlayerNameBtn');
+    if (btn) btn.onclick = () => showPlayerNameModal(false);
 }
 
 export function showWelcomeBack(name, first = false) {
     if (!name) return;
     const msg = document.createElement('div');
+    msg.className = 'welcome-back-toast toast-stacked';
     msg.textContent = first ? `Welcome, ${name}!` : `Welcome back, ${name}!`;
-    msg.style.position = 'fixed';
-    msg.style.top = '24px';
-    msg.style.left = '50%';
-    msg.style.transform = 'translateX(-50%)';
-    msg.style.background = '#3b82f6';
-    msg.style.color = '#fff';
-    msg.style.padding = '0.7em 1.5em';
-    msg.style.borderRadius = '8px';
-    msg.style.fontSize = '1.1em';
-    msg.style.zIndex = 2000;
-    msg.style.boxShadow = '0 2px 12px #0002';
-    document.body.appendChild(msg);
+    toastStack().appendChild(msg);
     setTimeout(() => msg.remove(), 2200);
 }
 
@@ -870,7 +1030,7 @@ export function renderDiscoveries() {
             <div class="discoveries-progress">
                 <div class="discoveries-progress-text">${discoveredCount} / ${totalCount} Discoveries Found</div>
                 <div class="discoveries-progress-bar">
-                    <div class="discoveries-progress-fill" style="width: ${progressPercentage}%"></div>
+                    <div class="discoveries-progress-fill" style="--fill:${progressPercentage}%"></div>
                 </div>
             </div>
         </div>
@@ -901,6 +1061,19 @@ export function renderDiscoveries() {
     `;
     
     return discoveriesHTML;
+}
+
+export function favoriteMode(){
+    // #23: most-played mode from advancedStats (modesWon measured wins,
+    // so a mode you play constantly but lose never showed as favorite).
+    const adv = getGameState().stats.advancedStats || {};
+    let best = null, bestCount = 0;
+    for (const mode of SCORED_MODES.concat('practice')) {
+        const played = Object.values(adv[mode] || {})
+            .reduce((sum, d) => sum + (d.gamesPlayed || 0), 0);
+        if (played > bestCount) { bestCount = played; best = mode; }
+    }
+    return best ? { mode: best, games: bestCount } : null;
 }
 
 export function renderPersonalStats() {
@@ -951,7 +1124,11 @@ export function renderPersonalStats() {
                 <span class="secondary-stat-value">${state.stats.totalAttempts || 0}</span>
             </div>
             <div class="secondary-stat-item">
-                <span class="secondary-stat-label">AVG WIN TIME</span>
+                <span class="secondary-stat-label">FAVORITE MODE</span>
+                <span class="secondary-stat-value">${favoriteMode() ? `${modeLabel(favoriteMode().mode)} (${favoriteMode().games} games)` : '— yet'}</span>
+            </div>
+            <div class="secondary-stat-item">
+                <span class="secondary-stat-label">AVERAGE WIN TIME</span>
                 <span class="secondary-stat-value">${state.stats.avgWinTime ? Math.round(state.stats.avgWinTime) : 0}s</span>
             </div>
         </div>
@@ -962,7 +1139,7 @@ export function renderPersonalStats() {
             </div>
             <div class="player-rank-right">
                 <div class="player-rank-progress-bar">
-                    <div class="player-rank-progress-fill" style="width: ${rankingProgress.progressPercentage}%"></div>
+                    <div class="player-rank-progress-fill" style="--fill:${rankingProgress.progressPercentage}%"></div>
                 </div>
                 <div class="player-rank-progress-text">
                     ${rankingProgress.expInCurrentLevel} / ${rankingProgress.expNeededForNextLevel} XP
@@ -985,27 +1162,33 @@ export function renderPersonalStats() {
         reverse: '🔄'
     };
 
+    // #20-22: Personal Bests excludes legacy 'bot' and unscored
+    // 'practice'; every card shows best score, time and efficiency.
     const personalBestsHTML = `
-        <div class="personal-bests-grid-cyber">
-            ${Object.entries(personalBests).map(([mode, bests]) => {
-                const score = (bests.bestScore === null || bests.bestScore === undefined || bests.bestScore === 'N/A') ? 0 : bests.bestScore;
+        <div class="personal-bests-grid-cyber stats-frame">
+            ${SCORED_MODES.map(mode => {
+                const bests = personalBests[mode] || {};
+                const score = (bests.bestScore === null || bests.bestScore === undefined || bests.bestScore === 'N/A') ? '—' : bests.bestScore;
+                const time = bests.bestTime && bests.bestTime !== '—' ? bests.bestTime : '—';
+                const eff = bests.bestEfficiency && bests.bestEfficiency !== 'N/A' ? bests.bestEfficiency : '—';
                 return `
                 <div class="mode-best-card-cyber">
-                    <div class="mode-best-icon-cyber">${modeIcons[mode.toLowerCase()] || ''}</div>
-                    <div class="mode-best-name-cyber">${mode.charAt(0).toUpperCase() + mode.slice(1)}</div>
+                    <div class="mode-best-icon-cyber">${modeIcons[mode] || ''}</div>
+                    <div class="mode-best-name-cyber">${modeLabel(mode)}</div>
                     <div class="mode-best-score-cyber">${score}</div>
-                </div>
-                `;
+                    <div class="mode-best-detail">Best time: ${time}</div>
+                    <div class="mode-best-detail">Best efficiency: ${eff}</div>
+                </div>`;
             }).join('')}
         </div>
     `;
 
     const modeStatsHTML = `
         <div class="personal-stats-section">
-            <h3>📊 ${currentMode.charAt(0).toUpperCase() + currentMode.slice(1)} Mode - ${currentDifficulty.charAt(0).toUpperCase() + currentDifficulty.slice(1)}</h3>
+            <h3>📊 ${modeLabel(currentMode)} Mode - ${cap(currentDifficulty)}</h3>
             <div class="advanced-stats-grid">
                 <div class="advanced-stat-item">
-                    <div class="advanced-stat-label">Average Time</div>
+                    <div class="advanced-stat-label">Average Time per Game</div>
                     <div class="advanced-stat-value">${currentModeStats.averageTime}s</div>
                 </div>
                 <div class="advanced-stat-item">
@@ -1022,13 +1205,12 @@ export function renderPersonalStats() {
                 </div>
             </div>
         </div>
-        <div class="personal-stats-section">
+        <div class="personal-stats-section stats-frame">
             <h3>Best Scores by Mode</h3>
             <div class="mode-scores">
-                <div class="mode-score">Classic: ${showScore((state.stats.bestByMode || {}).classic)}</div>
-                <div class="mode-score">Chaos: ${showScore((state.stats.bestByMode || {}).chaos)}</div>
-                <div class="mode-score">Math: ${showScore((state.stats.bestByMode || {}).math)}</div>
-                <div class="mode-score">Daily: ${showScore((state.stats.bestByMode || {}).daily)}</div>
+                ${SCORED_MODES.map(mode =>
+                    `<div class="mode-score">${modeLabel(mode)}: ${showScore((state.stats.bestByMode || {})[mode]) || '—'}</div>`).join('')}
+                <div class="mode-score mode-score--unscored">Practice: no score</div>
             </div>
         </div>
         ${state.stats.streak ? `
@@ -1058,39 +1240,49 @@ export function renderPersonalStats() {
     // Discoveries HTML
     const discoveriesHTML = renderDiscoveries();
     
-    // Tabs HTML
-    const html = `
+    // Tabs (#40-42 markup, #63 roles): tablist/tab/tabpanel,
+    // aria-selected + roving tabindex + arrow-key navigation.
+    const tabs = [
+        ['general','General'], ['bests','Personal Bests'], ['mode','Mode Stats'],
+        ['daily','Daily Challenge'], ['discoveries','Discoveries 🔍']
+    ];
+    const panels = { general: generalStatsHTML, bests: personalBestsHTML,
+        mode: modeStatsHTML, daily: dailyStatsHTML, discoveries: discoveriesHTML };
+    content.innerHTML = `
         <div class="stats-tabs-wrapper">
-            <div class="stats-tabs">
-                <button class="tab-btn active" data-tab="general">General</button>
-                <button class="tab-btn" data-tab="bests">Personal Bests</button>
-                <button class="tab-btn" data-tab="mode">Mode Stats</button>
-                <button class="tab-btn" data-tab="daily">Daily Challenge</button>
-                <button class="tab-btn" data-tab="discoveries">Discoveries 🔍</button>
+            <div class="stats-tabs" role="tablist" aria-label="Personal stats sections">
+                ${tabs.map(([key,label],i) =>
+                    `<button class="tab-btn${i===0?' active':''}" role="tab" id="tabbtn-${key}"
+                        data-tab="${key}" aria-controls="tab-${key}"
+                        aria-selected="${i===0}" tabindex="${i===0?0:-1}">${label}</button>`).join('')}
             </div>
         </div>
         <div class="stats-content-wrapper">
-            <div class="tab-content" id="tab-general">${generalStatsHTML}</div>
-            <div class="tab-content hidden" id="tab-bests">${personalBestsHTML}</div>
-            <div class="tab-content hidden" id="tab-mode">${modeStatsHTML}</div>
-            <div class="tab-content hidden" id="tab-daily">${dailyStatsHTML}</div>
-            <div class="tab-content hidden" id="tab-discoveries">${discoveriesHTML}</div>
-        </div>
-    `;
-
-    content.innerHTML = html;
-
-    const tabBtns = content.querySelectorAll('.tab-btn');
-    const tabContents = content.querySelectorAll('.tab-content');
-    tabBtns.forEach(btn => {
-        btn.onclick = () => {
-            tabBtns.forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            const tab = btn.getAttribute('data-tab');
-            tabContents.forEach(tc => {
-                if (tc.id === 'tab-' + tab) tc.classList.remove('hidden');
-                else tc.classList.add('hidden');
-            });
+            ${tabs.map(([key],i) =>
+                `<div class="tab-content${i===0?'':' hidden'}" role="tabpanel" id="tab-${key}"
+                    aria-labelledby="tabbtn-${key}" tabindex="0">${panels[key]}</div>`).join('')}
+        </div>`;
+    const tabBtns = [...content.querySelectorAll('.tab-btn')];
+    function selectTab(btn, focus=false){
+        tabBtns.forEach(b => {
+            const active = b === btn;
+            b.classList.toggle('active', active);
+            b.setAttribute('aria-selected', String(active));
+            b.tabIndex = active ? 0 : -1;
+            const panel = content.querySelector('#tab-' + b.dataset.tab);
+            if (panel) panel.classList.toggle('hidden', !active);
+        });
+        if (focus) btn.focus();
+    }
+    tabBtns.forEach((btn, i) => {
+        btn.onclick = () => selectTab(btn);
+        btn.onkeydown = (e) => {
+            let j = null;
+            if (e.key === 'ArrowRight') j = (i + 1) % tabBtns.length;
+            else if (e.key === 'ArrowLeft') j = (i - 1 + tabBtns.length) % tabBtns.length;
+            else if (e.key === 'Home') j = 0;
+            else if (e.key === 'End') j = tabBtns.length - 1;
+            if (j !== null) { e.preventDefault(); selectTab(tabBtns[j], true); }
         };
     });
 }
@@ -1098,39 +1290,97 @@ export function renderPersonalStats() {
 export function showShareResultBtn(show, result) {
     const btn = document.getElementById('shareResultBtn');
     if (!btn) return;
-    if (show) {
-        btn.classList.remove('hidden');
-        btn.onclick = () => shareResult(result);
-    } else {
-        btn.classList.add('hidden');
-        btn.onclick = null;
-    }
+    if (show && result) lastResult = { ...lastResult, ...result };
+    btn.classList.toggle('hidden', !show);
+    btn.onclick = show ? () => shareResultTo('native', lastResult) : null;
+    const area = document.getElementById('feedbackArea');
+    if (area && show) area.classList.remove('is-empty');
 }
 
-export function shareResult({win, numGuesses, mode, time}) {
-    const playerName = getItem('guessRushPlayerName') || 'Player 1';
-    let modeName = mode.charAt(0).toUpperCase() + mode.slice(1);
-    let text = `GuessRush 🔥\nPlayer: ${playerName}\nMode: ${modeName}\n`;
-    if (win) {
-        text += `Win in ${numGuesses} guesses ✅\n`;
-    } else {
-        text += `Did not win ❌\n`;
-    }
-    if (time) text += `Time: ${time}s\n`;
-    text += `#GuessRushGame`;
-    if (navigator.share) {
-        navigator.share({ text }).catch(() => {});
-        return;
-    }
-    if (navigator.clipboard) {
-        navigator.clipboard.writeText(text).then(() => {
-            displayFeedbackMessage('Result copied to clipboard!', 'success');
-        });
-    } else {
-        window.prompt('Copy this:', text);
-    }
+export function dailyShareText(result) {
+    const state = getGameState();
+    const trail = result.trail ||
+        (state.guessHistory || []).map(h => h.heat || h.type);
+    // #67/#72: date + emoji trail only — the secret is never included,
+    // win or loss (buildDailyShareText has no secret parameter).
+    return buildDailyShareText({
+        date: result.date || dailyDateString(),
+        win: result.win,
+        attempts: result.attempts ?? result.numGuesses,
+        maxAttempts: result.maxAttempts || DAILY_ATTEMPTS,
+        trail,
+        streak: state.stats.dailyStats ? state.stats.dailyStats.currentStreak : 0,
+        url: window.location.href.split('#')[0].split('?')[0]
+    });
+}
 
-    showShareResultBtn(false);
+/** THE share text (#69/#70): built once from the actual finished game. */
+export function buildShareText(result = lastResult) {
+    const state = getGameState();
+    const r = result || { win:false, numGuesses:(state.guessHistory||[]).length,
+        mode: state.gameMode, difficulty: state.difficulty, score:0, time:0 };
+    if (r.mode === 'daily') return dailyShareText(r);
+    const playerName = getItem('guessRushPlayerName') || '';
+    const lines = [`GuessRush — ${modeLabel(r.mode)} (${cap(r.difficulty || state.difficulty)})`];
+    if (playerName) lines.push(`Player: ${playerName}`);
+    if (r.win) {
+        lines.push(`✅ Won in ${r.numGuesses} ${r.numGuesses===1?'guess':'guesses'}` +
+            (r.score ? ` · Score ${r.score}` : '') + (r.time ? ` · ${r.time}s` : ''));
+        // #68: "beat my score" carries the actual score + challenge link
+        lines.push(r.score ? `Can you beat my score of ${r.score}?` : 'Can you beat me?');
+    } else {
+        lines.push(`❌ Lost after ${r.numGuesses} ${r.numGuesses===1?'guess':'guesses'}` +
+            (r.time ? ` · ${r.time}s` : ''));
+        lines.push('Think you can do better?');
+    }
+    lines.push(challengeLink(r));
+    lines.push('#GuessRushGame');
+    return lines.join('\n');
+}
+
+async function copyText(text, feedbackEl) {
+    try {
+        await navigator.clipboard.writeText(text);
+        if (feedbackEl) feedbackEl.textContent = 'Copied — paste it anywhere!';
+        else displayFeedbackMessage('Result copied to clipboard!', 'success');
+        return true;
+    } catch {
+        window.prompt('Copy this:', text);
+        return false;
+    }
+}
+export async function copyChallengeLink(result = lastResult, feedbackEl = null) {
+    const link = challengeLink(result);
+    const ok = await copyText(link, feedbackEl);
+    if (ok && !feedbackEl) displayFeedbackMessage('Challenge link copied — send it to a friend!', 'success');
+    if (ok && feedbackEl) feedbackEl.textContent = 'Challenge link copied — send it to a friend!';
+    return link;
+}
+
+/** THE share dispatcher (#70/#71): every button/channel goes here. */
+export async function shareResultTo(channel, result = lastResult, feedbackEl = null) {
+    const text = buildShareText(result);
+    if (channel === 'whatsapp') {
+        window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    } else if (channel === 'facebook') {
+        // Facebook's sharer ignores prefilled text (quote= is dead), so
+        // copy the result first and open the sharer for the link; the
+        // player pastes the text into the post. (#71)
+        await copyText(text, feedbackEl);
+        if (feedbackEl) feedbackEl.textContent = 'Result copied — paste it into your Facebook post.';
+        else displayFeedbackMessage('Result copied — paste it into your Facebook post.', 'success');
+        window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(challengeLink(result))}`,
+            '_blank', 'noopener');
+    } else if (channel === 'native' && navigator.share) {
+        try { await navigator.share({ text }); } catch { /* user cancelled */ }
+    } else { // copy, or native without Web Share
+        await copyText(text, feedbackEl);
+    }
+    return text;
+}
+export function shareResult(result) { // back-compat name, same path
+    if (result) lastResult = { ...lastResult, ...result };
+    return shareResultTo('native', lastResult);
 }
 
 export function renderAchievementsPanel() {
@@ -1152,13 +1402,13 @@ export function renderAchievementsPanel() {
         let label = unlocked ? (tier ? tier.charAt(0).toUpperCase() + tier.slice(1) : '') : 'Locked';
         let extra = '';
         if (name === 'Game Master' && !unlocked) {
-            extra = '<div style="font-size:0.95em;opacity:0.7;margin-top:0.3em;">Secret achievement</div>';
+            extra = '<div class="achievement-panel-secret">Secret achievement</div>';
         }
         const item = document.createElement('div');
         item.className = 'achievement-panel-item' + (unlocked ? '' : ' achievement-panel-locked');
         if (unlocked && tier) item.setAttribute('data-tier', tier);
         item.innerHTML = `
-            <span class="achievement-panel-icon" style="color:${color}">${icon}</span>
+            <span class="achievement-panel-icon achievement-panel-icon--${tier || 'locked'}">${icon}</span>
             <div class="achievement-panel-info">
                 <div class="achievement-panel-name">${escapeHtml(name)} <span class="achievement-panel-tier">${escapeHtml(label)}</span></div>
                 <div class="achievement-panel-description">${escapeHtml(desc)}</div>
@@ -1347,70 +1597,33 @@ export function showDailyResultModal(result) {
         showDailyResultMessage(result);
         return;
     }
-
-    let msg = '';
-    if (result.win) {
-        msg = `You already played today's Daily Challenge and <b>WON</b> in <b>${result.attempts}</b> attempts!<br>Come back tomorrow!`;
-    } else {
-        msg = `You already played today's Daily Challenge and <b>did not win</b>.<br>The number was <b>${result.number}</b>.<br>Come back tomorrow!`;
-    }
-
-    textDiv.innerHTML = msg;
-    textDiv.setAttribute('aria-live', 'polite');
-    modal.classList.remove('hidden');
-    closeBtn.focus();
-    const focusable = [shareBtn, closeBtn];
-    let lastFocused = document.activeElement;
-    function trapFocus(e) {
-        if (e.key === 'Tab') {
-            const idx = focusable.indexOf(document.activeElement);
-            if (e.shiftKey) {
-                if (idx <= 0) {
-                    e.preventDefault();
-                    focusable[focusable.length - 1].focus();
-                }
-            } else {
-                if (idx === focusable.length - 1) {
-                    e.preventDefault();
-                    focusable[0].focus();
-                }
-            }
-        }
-    }
-
-    modal.addEventListener('keydown', trapFocus);
-
-    shareBtn.onclick = () => {
-        const shareText = result.win
-            ? `GuessRush Daily Challenge: WON in ${result.attempts} attempts!`
-            : `GuessRush Daily Challenge: Did not win. The number was ${result.number}.`;
-        if (navigator.clipboard) {
-            navigator.clipboard.writeText(shareText).then(() => {
-                shareBtn.textContent = 'Copied!';
-                setTimeout(() => shareBtn.textContent = 'Share Result', 1200);
-            });
-        } else {
-            window.prompt('Copy this:', shareText);
-        }
+    // The modal itself may tell the player the number (their own game);
+    // the SHARE text never does (#67).
+    textDiv.innerHTML = result.win
+        ? `You already played today's Daily Challenge and <b>WON</b> in <b>${result.attempts}</b> attempts!<br>Come back tomorrow!`
+        : `You already played today's Daily Challenge and <b>did not win</b>.<br>The number was <b>${result.number}</b>.<br>Come back tomorrow!`;
+    const dailyResult = { win: result.win, numGuesses: result.attempts,
+        attempts: result.attempts, mode: 'daily', difficulty: 'easy',
+        trail: result.trail, date: result.date };
+    lastResult = dailyResult;
+    const preview = document.getElementById('dailySharePreview');
+    if (preview) preview.textContent = buildShareText(dailyResult);
+    updateDailyCountdown();
+    shareBtn.onclick = async () => {
+        await shareResultTo('copy', dailyResult);
+        shareBtn.textContent = 'Copied!';
+        setTimeout(() => shareBtn.textContent = 'Share Result', 1200);
     };
-
-    function closeModal() {
-        modal.classList.add('hidden');
-        modal.removeEventListener('keydown', trapFocus);
-        if (lastFocused && lastFocused.focus) {
-            setTimeout(() => lastFocused.focus(), 50);
-        } else if (elements.guessInput) {
-            setTimeout(() => elements.guessInput.focus(), 50);
-        }
-    }
-
-    closeBtn.onclick = closeModal;
-    document.addEventListener('keydown', function escListener(e) {
-        if (e.key === 'Escape') {
-            closeModal();
-            document.removeEventListener('keydown', escListener);
-        }
-    });
+    // Esc/backdrop/Close all land here: input stays disabled (Daily is
+    // done) but the permanent New Game button is enabled and focused,
+    // so the player is never stranded (#1).
+    const onClose = () => {
+        const ng = document.getElementById('newGameBtn');
+        if (ng) ng.focus();
+    };
+    closeBtn.onclick = () => closeModalEl(modal);
+    modal.onclick = (e) => { if (e.target === modal) closeModalEl(modal); };
+    openModalEl(modal, { initialFocus: closeBtn, onClose });
 }
 
 function handleGuess() {
@@ -1426,6 +1639,7 @@ function handleGuess() {
         elements.guessInput.disabled = true;
         elements.submitGuess.disabled = true;
         elements.helpButton.disabled = true;
+        showDailyResultModal(result.result);
         return;
     }
     // Rejected guesses (invalid input, game already over, waiting for
@@ -1433,13 +1647,14 @@ function handleGuess() {
     if (result.type === 'game_over' || result.type === 'ui-error' ||
         (result.type === 'error' && /^(Please enter|Wait for)/.test(result.message || ''))) {
         displayFeedbackMessage(result.message, 'error');
+        setGuessError(result.message); // #66 aria-invalid + describedby
+        elements.guessInput.focus();   // #51 focus back to the input
+        elements.guessInput.select?.();
         return;
     }
+    setGuessError('');
     if (result.type === 'hint') {
-        let type = result.guessType || 'hint';
-        if (result.hot) type = 'hot';
-        if (result.cold) type = 'cold';
-        displayFeedbackMessage(result.message, type);
+        displayFeedbackMessage(result.message, result.heat || result.guessType || 'hint');
         elements.guessInput.value = '';
     }
     updateGuessHistoryDisplay();
@@ -1451,6 +1666,7 @@ function handleGuess() {
         updateGuessHistoryDisplay();
         updateUI();
         saveToLocalStorage();
+        elements.guessInput.focus();
         return;
     }
     if (result.type === 'success' || result.type === 'error') {
@@ -1481,19 +1697,12 @@ function handleGuess() {
                 multiplier
             }
         };
-        if (result.type === 'success') {
-            showEnhancedVictoryScreen(gameData);
-            showShareResultBtn(true, {
-                win: true, numGuesses: result.numGuesses,
-                mode: gameData.mode, time: gameData.winTime
-            });
-        } else {
-            showEnhancedGameOverScreen(gameData);
-            showShareResultBtn(true, {
-                win: false, numGuesses: result.numGuesses,
-                mode: gameData.mode, time: gameData.winTime
-            });
-        }
+        lastResult = { win: gameData.win, numGuesses: gameData.numGuesses,
+            mode: gameData.mode, difficulty: gameData.difficulty,
+            score: gameData.score, time: gameData.winTime,
+            trail: (gameData.guessHistory || []).map(h => h.heat || h.type) };
+        showEndGameModal(gameData);
+        showShareResultBtn(true, lastResult);
         elements.guessInput.disabled = true;
         elements.submitGuess.disabled = true;
         elements.helpButton.disabled = true;
@@ -1516,10 +1725,14 @@ function handleGuess() {
                     elements.guessInput.disabled = false;
                     elements.submitGuess.disabled = false;
                     elements.helpButton.disabled = false;
+                    elements.guessInput.focus();
                 }
                 saveToLocalStorage();
             });
         }, 700);
+    } else if (!getGameState().gameOver) {
+        elements.guessInput.value = '';
+        elements.guessInput.focus(); // #51 ready for the next guess
     }
     saveToLocalStorage();
 }
@@ -1528,6 +1741,7 @@ function handleHelp() {
     const result = gameLogicHandleHelp();
     if (result) {
         displayFeedbackMessage(result.message, result.type);
+        if (elements.guessInput && !elements.guessInput.disabled) elements.guessInput.focus();
     }
 }
 
@@ -1536,14 +1750,22 @@ export function startNewGame() {
     elements.submitGuess.disabled = false;
     elements.helpButton.disabled = false;
     elements.guessInput.value = '';
+    setGuessError('');
     elements.feedbackMessage.textContent = '';
+    const fbArea = document.getElementById('feedbackArea');
+    if (fbArea) fbArea.classList.add('is-empty');
     setGuessHistory([]);
     updateGuessHistoryDisplay();
     const botHistoryDiv = document.getElementById('botGuessHistory');
-    if (botHistoryDiv) botHistoryDiv.innerHTML = '';
+    if (botHistoryDiv) { botHistoryDiv.innerHTML = ''; botHistoryDiv.classList.add('hidden'); }
     showShareResultBtn(false);
-    const result = gameLogicStartNewGame();
+    const result = gameLogicStartNewGame(challengeSeed ? {seed: challengeSeed} : {}); challengeSeed = null;
     if (result) {
+        if (result.type === 'daily_restored') {
+            setGuessHistory(getGameState().guessHistory || []);
+            updateGuessHistoryDisplay(); updateUI();
+            displayFeedbackMessage('Daily Challenge restored — your guesses are back.', 'info');
+        }
         if (result.type === 'daily_already_played') {
             showDailyResultModal(result.result);
             elements.guessInput.disabled = true;
@@ -1556,53 +1778,11 @@ export function startNewGame() {
     updateDifficultyExplanation();
     updateAchievementsDisplay();
     updateUI();
+    updateRangeBar();
 }
 
 function showDailyResultMessage(result) {
     return gameLogicShowDailyResultMessage(result);
-}
-
-function updateDifficultyDropdownForMode(gameMode) {
-    const diffSelect = elements.difficulty;
-    if (!diffSelect) return;
-    if (gameMode === 'streak') {
-        diffSelect.style.display = 'none';
-        let masterLabel = document.getElementById('masterDiffLabel');
-        if (!masterLabel) {
-            masterLabel = document.createElement('div');
-            masterLabel.id = 'masterDiffLabel';
-            masterLabel.style.display = 'flex';
-            masterLabel.style.alignItems = 'center';
-            masterLabel.style.gap = '0.5em';
-            masterLabel.style.background = diffSelect.style.background || '#17213a';
-            masterLabel.style.border = diffSelect.style.border || '2px solid #3ec6ff';
-            masterLabel.style.borderRadius = diffSelect.style.borderRadius || '10px';
-            masterLabel.style.padding = diffSelect.style.padding || '0.7em 1.2em';
-            masterLabel.style.fontSize = diffSelect.style.fontSize || '1.1em';
-            masterLabel.style.fontWeight = 'bold';
-            masterLabel.style.color = diffSelect.style.color || '#7fd0ff';
-            masterLabel.style.marginTop = diffSelect.style.marginTop || '0px';
-            masterLabel.style.height = diffSelect.offsetHeight ? diffSelect.offsetHeight + 'px' : 'auto';
-            masterLabel.style.minWidth = diffSelect.offsetWidth ? diffSelect.offsetWidth + 'px' : '180px';
-            masterLabel.tabIndex = 0;
-            diffSelect.parentElement.appendChild(masterLabel);
-        }
-        masterLabel.innerHTML = '<span style="font-size:1.2em;">🏆</span> MASTER';
-    } else {
-        diffSelect.style.display = '';
-        const masterLabel = document.getElementById('masterDiffLabel');
-        if (masterLabel) masterLabel.remove();
-        diffSelect.innerHTML = `
-            <option value="easy">Easy (1-100)</option>
-            <option value="medium">Medium (1-250)</option>
-            <option value="hard">Hard (1-500)</option>
-            <option value="chaos">Chaos (1-1000)</option>
-        `;
-        diffSelect.value = 'easy';
-    }
-    if (!['easy','medium','hard','chaos'].includes(diffSelect.value)) {
-        diffSelect.value = 'easy';
-    }
 }
 
 export function updatePlayerProfile() {
@@ -1612,7 +1792,7 @@ export function updatePlayerProfile() {
     const playerTier = document.getElementById('playerTier');
     const playerFavoriteMode = document.getElementById('playerFavoriteMode');
     const state = getGameState();
-    const playerName = (window.localStorage && localStorage.getItem('guessRushPlayerName')) || state.playerName || '';
+    const playerName = getItem('guessRushPlayerName') || state.playerName || '';
     if (!playerName) {
         if (playerProfile) playerProfile.classList.add('hidden');
         return;
@@ -1635,814 +1815,321 @@ export function updatePlayerProfile() {
         playerTier.textContent = highestTier.charAt(0).toUpperCase() + highestTier.slice(1);
         playerTier.className = 'player-tier-badge ' + highestTier;
     }
-    let favoriteMode = 'Classic';
-    let maxPlayed = 0;
-    if (state.stats && state.stats.modesWon) {
-        for (const [mode, count] of Object.entries(state.stats.modesWon)) {
-            if (count > maxPlayed) {
-                maxPlayed = count;
-                favoriteMode = mode.charAt(0).toUpperCase() + mode.slice(1);
-            }
-        }
-    }
-    if (playerFavoriteMode) playerFavoriteMode.textContent = `Favorite: ${favoriteMode}`;
+    const fav = favoriteMode();
+    if (playerFavoriteMode) playerFavoriteMode.textContent =
+        fav ? `Favorite: ${modeLabel(fav.mode)}` : '';
 }
 
-window.startNewGame = startNewGame;
-window.updateUI = updateUI;
+if (typeof window !== 'undefined') window.displayFeedbackMessage = displayFeedbackMessage;
+// #92: no window.updateUI / window.startNewGame globals. Timer modes
+// are covered by the guessrush:update-ui event + timeLeft poll in
+// setupEventListeners; everything else imports these functions.
 
-function showEnhancedVictoryScreen(gameData) {
-    const modal = document.getElementById('victoryScreenModal');
-    if (!modal) return;
-    
-    modal.classList.remove('hidden');
-    modal.style.zIndex = '10010';
-    document.body.style.overflow = 'hidden';
-    
-
-    const wasPerfect = isPerfectGame(gameData.numGuesses, gameData.winTime, gameData.usedHelp);
-    
-    updateVictoryScreenContent(gameData, wasPerfect);
-    
-    setupVictoryScreenListeners(modal);
-    
-    if (wasPerfect) {
-        triggerConfetti();
-    }
-}
-
-function showEnhancedGameOverScreen(gameData) {
-    const modal = document.getElementById('gameOverScreenModal');
-    if (!modal) return;
-    
-    modal.classList.remove('hidden');
-    modal.style.zIndex = '10010';
-    document.body.style.overflow = 'hidden';
-    
-    updateGameOverScreenContent(gameData);
-    setupGameOverScreenListeners(modal);
-    
-    const title = document.getElementById('gameOverScreenTitle');
-    if (title) {
-        title.style.animation = 'none';
-        setTimeout(() => {
-            title.style.animation = 'gameOverShake 0.8s ease-in-out';
-        }, 100);
-    }
-}
-
-export { showEnhancedVictoryScreen, showEnhancedGameOverScreen };
-
-export function showEndGameSummary({ score, winTime, numGuesses, achievements, win, mode, difficulty, usedHelp, scoreDetails }) {
-    const modal = document.getElementById('endGameSummaryModal');
-    const content = document.getElementById('endGameSummaryContent');
-    const title = document.getElementById('endGameSummaryTitle');
-    const subtitle = document.getElementById('endGameSummarySubtitle');
-    const scoreBreakdown = document.getElementById('scoreBreakdown');
-    const scoreBreakdownContainer = document.getElementById('scoreBreakdownContainer');
-    const toggleScoreBreakdown = document.getElementById('toggleScoreBreakdown');
-    const bestScoreComparison = document.getElementById('bestScoreComparison');
-    const animatedAchievements = document.getElementById('animatedAchievements');
-    if (!modal || !content) return
-    modal.classList.remove('hidden');
-    modal.style.zIndex = '10010';
-    document.body.style.overflow = 'hidden';
-    setTimeout(() => { modal.classList.add('fade-in'); }, 10);
-    title.textContent = win ? 'You Win!' : 'Game Over';
-    let subtitleText = '';
-    const modeName = mode ? mode.charAt(0).toUpperCase() + mode.slice(1) : '';
-    const diffName = difficulty ? difficulty.charAt(0).toUpperCase() + difficulty.slice(1) : '';
-    subtitleText = `${modeName} Mode – ${diffName}`;
-    if (usedHelp) subtitleText += ' – Hints Used';
-    else subtitleText += ' – No Hints Used';
-    if (subtitle) subtitle.textContent = subtitleText;
-    if (scoreBreakdown && scoreBreakdownContainer && toggleScoreBreakdown) {
-        let breakdownHtml = '';
-        if (scoreDetails) {
-            breakdownHtml += `<div>Base Score: <b>1000</b></div>`;
-            breakdownHtml += `<div>-50 points per guess (×${scoreDetails.numGuesses - 1})</div>`;
-            breakdownHtml += `<div>-2 points per second (×${scoreDetails.winTime})</div>`;
-            if (scoreDetails.usedHelp) breakdownHtml += `<div>-100 points for using a hint</div>`;
-            breakdownHtml += `<div>Difficulty Multiplier: <b>×${scoreDetails.multiplier}</b></div>`;
-            breakdownHtml += `<div style='margin-top:0.5em;font-weight:600;'>Final Score: <span class='score-pop'>${score}</span></div>`;
-        } else {
-            breakdownHtml = 'No breakdown available.';
-        }
-        scoreBreakdown.innerHTML = breakdownHtml;
-        scoreBreakdown.classList.add('hidden');
-        toggleScoreBreakdown.textContent = 'Show Score Breakdown';
-        toggleScoreBreakdown.onclick = () => {
-            scoreBreakdown.classList.toggle('hidden');
-            if (scoreBreakdown.classList.contains('hidden')) {
-                toggleScoreBreakdown.textContent = 'Show Score Breakdown';
-            } else {
-                toggleScoreBreakdown.textContent = 'Hide Score Breakdown';
-            }
-        };
-    }
-    const state = getGameState();
-    let bestScore = 0;
-    if (state.stats && state.stats.bestByMode && mode && state.stats.bestByMode[mode] !== undefined && state.stats.bestByMode[mode] !== null && state.stats.bestByMode[mode] !== Infinity) {
-        bestScore = state.stats.bestByMode[mode];
-    }
-    if (bestScoreComparison) {
-        if (score !== undefined && bestScore !== undefined && bestScore !== null && bestScore !== Infinity) {
-            bestScoreComparison.textContent = `Best score in ${modeName} Mode: ${bestScore}`;
-        } else {
-            bestScoreComparison.textContent = '';
-        }
-    }
-    setTimeout(() => {
-        const scorePop = content.querySelector('.score-pop');
-        if (scorePop) scorePop.classList.add('score-pop');
-    }, 100);
-    if (animatedAchievements) {
-        animatedAchievements.innerHTML = '';
-        if (achievements && achievements.length > 0) {
-            let delay = 0;
-            achievements.forEach(({ name, tier }, idx) => {
-                const span = document.createElement('span');
-                span.className = `summary-achievement ${tier} animated-achievement`;
-                span.style.animationDelay = `${0.3 + idx * 0.25}s`;
-                span.textContent = `${name} ${tier.charAt(0).toUpperCase() + tier.slice(1)}`;
-                animatedAchievements.appendChild(span);
-            });
-        } else {
-            animatedAchievements.innerHTML = `<div class="summary-achievements" style="opacity:0.7;">No achievements this round</div>`;
-        }
-    }
-    let highestTier = 'bronze';
-    if (achievements && achievements.length > 0) {
-        const tierOrder = ['platinum','gold','silver','bronze'];
-        for (const tier of tierOrder) {
-            if (achievements.some(a => a.tier === tier)) {
-                highestTier = tier;
-                break;
-            }
-        }
-    }
-    const modalContent = modal.querySelector('.modal-content');
-    if (modalContent) {
-        modalContent.classList.remove('tier-bronze','tier-silver','tier-gold','tier-platinum');
-        modalContent.classList.add('tier-' + highestTier);
-    }
-    let html = '';
-    html += `<div class="summary-row"><span class="summary-label">Score:</span><span class="summary-value score-pop">${score ?? 0}</span></div>`;
-    html += `<div class="summary-row"><span class="summary-label">Time:</span><span class="summary-value">${winTime ?? 0} sec</span></div>`;
-    html += `<div class="summary-row"><span class="summary-label">Guesses:</span><span class="summary-value">${numGuesses ?? 0}</span></div>`;
-    html += `<div class="summary-row"><span class="summary-label">Mode:</span><span class="summary-value">${modeName}</span></div>`;
-    content.innerHTML = html;
-    const playAgainBtn = document.getElementById('playAgainBtn');
-    const closeSummaryBtn = document.getElementById('closeSummaryBtn');
-    if (playAgainBtn) {
-        playAgainBtn.onclick = () => {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            const guessInput = document.getElementById('guessInput');
-            const submitGuess = document.getElementById('submitGuess');
-            const helpButton = document.getElementById('helpButton');
-            if (guessInput) guessInput.disabled = false;
-            if (submitGuess) submitGuess.disabled = false;
-            if (helpButton) helpButton.disabled = false;
-            window.startNewGame && window.startNewGame();
-        };
-    }
-    if (closeSummaryBtn) {
-        closeSummaryBtn.onclick = () => {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            const guessInput = document.getElementById('guessInput');
-            const submitGuess = document.getElementById('submitGuess');
-            const helpButton = document.getElementById('helpButton');
-            if (guessInput) guessInput.disabled = false;
-            if (submitGuess) submitGuess.disabled = false;
-            if (helpButton) helpButton.disabled = false;
-            window.startNewGame && window.startNewGame();
-        };
-    }
-}
-
-const origDisplayFeedbackMessage = window.displayFeedbackMessage;
-window.displayFeedbackMessage = function(msg, type, extra) {
-    if (extra && extra.endGameSummary) {
-        showEndGameSummary(extra.endGameSummary);
-    }
-    if (origDisplayFeedbackMessage) origDisplayFeedbackMessage.apply(this, arguments);
-};
-
-export function showGameSummaryIfNeeded(result) {
-    if (!result) return;
-    if (result.type === 'success' || (result.type === 'error' && !(result.message && result.message.includes('valid number between')))) {
-        const state = getGameState();
-        const achievements = state.achievementsEarnedThisRound || [];
-        let multiplier = 1;
-        if (state.difficulty === 'medium') multiplier = 1.2;
-        else if (state.difficulty === 'hard') multiplier = 1.4;
-        else if (state.difficulty === 'chaos') multiplier = 1.6;
-        
-        const gameData = {
-            score: result.score,
-            winTime: result.winTime,
-            numGuesses: result.numGuesses,
-            achievements,
-            win: result.type === 'success',
-            mode: result.mode,
-            difficulty: state.difficulty,
-            usedHelp: state.usedHelp,
-            targetNumber: getCurrentNumber(),
-            guessHistory: state.guessHistory || [],
-            minRange: state.minRange,
-            maxRange: state.maxRange,
-            scoreDetails: {
-                numGuesses: result.numGuesses,
-                winTime: result.winTime,
-                usedHelp: state.usedHelp,
-                multiplier
-            }
-        };
-        
-        if (result.type === 'success') {
-            showEnhancedVictoryScreen(gameData);
-        } else {
-            showEnhancedGameOverScreen(gameData);
-        }
-    }
-}
-
+// ---- timer circle (#65: visual is aria-hidden; a polite live region
+// announces only at coarse thresholds, not every second) ----
+let lastTimerAnnounced = null;
 function updateTimerCircle(timeLeft, totalTime) {
     const container = document.getElementById('timerCircleContainer');
     if (!container) return;
     if (typeof timeLeft !== 'number' || typeof totalTime !== 'number' || totalTime <= 0) {
         container.classList.add('hidden');
         container.innerHTML = '';
+        lastTimerAnnounced = null;
         return;
     }
     container.classList.remove('hidden');
     const radius = 28;
     const circumference = 2 * Math.PI * radius;
     const percent = Math.max(0, Math.min(1, timeLeft / totalTime));
-    let colorClass = '';
-    if (percent <= 0.33) colorClass = 'danger';
-    else if (percent <= 0.66) colorClass = 'warning';
-    else colorClass = '';
+    const colorClass = percent <= 0.33 ? 'danger' : percent <= 0.66 ? 'warning' : '';
     container.innerHTML = `
-      <svg class="timer-svg" width="64" height="64">
+      <svg class="timer-svg" width="64" height="64" aria-hidden="true">
         <circle class="timer-bg" cx="32" cy="32" r="${radius}" fill="none" />
         <circle class="timer-fg ${colorClass}" cx="32" cy="32" r="${radius}" fill="none"
           stroke-dasharray="${circumference}"
-          stroke-dashoffset="${circumference * (1 - percent)}"
-        />
+          stroke-dashoffset="${circumference * (1 - percent)}" />
       </svg>
-      <div class="timer-text">${timeLeft}</div>
-    `;
+      <div class="timer-text">${timeLeft}</div>`;
+    const announceAt = [30, 20, 15, 10, 5, 4, 3, 2, 1];
+    if (announceAt.includes(timeLeft) && lastTimerAnnounced !== timeLeft) {
+        lastTimerAnnounced = timeLeft;
+        const live = document.getElementById('timerLive');
+        if (live) live.textContent = `${timeLeft} seconds left`;
+    }
 }
 
-function updateVictoryScreenContent(gameData, wasPerfect) {
+// ---- single unified end-of-game modal (#50), win and loss ----
+export function showEndGameModal(gameData) {
+    const modal = document.getElementById('endGameModal');
+    if (!modal) return;
+    const win = !!gameData.win;
+    lastResult = { win, numGuesses: gameData.numGuesses, mode: gameData.mode,
+        difficulty: gameData.difficulty, score: gameData.score || 0,
+        time: gameData.winTime || 0,
+        trail: (gameData.guessHistory || []).map(h => h.heat || h.type) };
+    modal.dataset.result = win ? 'win' : 'loss';
+    const content = modal.querySelector('.end-game-content');
+    if (content) {
+        content.classList.toggle('is-win', win);
+        content.classList.toggle('is-loss', !win);
+        content.classList.toggle('victory-screen-content', win);
+        content.classList.toggle('game-over-screen-content', !win);
+    }
     const state = getGameState();
-    
-    const perfectIndicator = document.getElementById('perfectGameIndicator');
-    const perfectCount = document.getElementById('perfectGamesCount');
-    
-    if (wasPerfect && perfectIndicator) {
-        perfectIndicator.classList.remove('hidden');
-        if (perfectCount) {
-            perfectCount.textContent = state.stats.perfectGames || 0;
-        }
-    } else if (perfectIndicator) {
-        perfectIndicator.classList.add('hidden');
-    }
-    
-    const victoryScore = document.getElementById('victoryScore');
-    const victoryTime = document.getElementById('victoryTime');
-    const victoryGuesses = document.getElementById('victoryGuesses');
-    const victorySubtitle = document.getElementById('victorySubtitle');
-    
-    if (victoryScore) victoryScore.textContent = gameData.score || 0;
-    if (victoryTime) victoryTime.textContent = `${gameData.winTime || 0} sec`;
-    if (victoryGuesses) victoryGuesses.textContent = gameData.numGuesses || 0;
-    
-    if (victorySubtitle) {
-        const modeName = gameData.mode ? gameData.mode.charAt(0).toUpperCase() + gameData.mode.slice(1) : '';
-        const diffName = gameData.difficulty ? gameData.difficulty.charAt(0).toUpperCase() + gameData.difficulty.slice(1) : '';
-        let subtitle = `${modeName} Mode – ${diffName}`;
-        if (gameData.usedHelp) subtitle += ' – Hints Used';
-        else subtitle += ' – No Hints Used';
-        victorySubtitle.textContent = subtitle;
-    }
-    
-    updateVictoryAchievements(gameData.achievements);
-    
-    updateNextAchievementHint();
+    const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    setText('endGameTitle', win ? '🎉 Victory! 🎉' : '💀 Game Over 💀');
+    const subtitle = `${modeLabel(gameData.mode)} Mode – ${cap(gameData.difficulty)}` +
+        (gameData.usedHelp ? ' – Hints Used' : ' – No Hints Used');
+    setText('endGameSubtitle', subtitle);
+    setText('endScore', gameData.score || 0);
+    setText('endTime', `${gameData.winTime || 0} sec`);
+    setText('endGuesses', gameData.numGuesses || 0);
+    setText('endMode', modeLabel(gameData.mode));
+    const scoreRow = document.getElementById('endScoreRow');
+    if (scoreRow) scoreRow.classList.toggle('hidden', !win && !(gameData.score > 0));
 
-    const playerInfoLine = document.getElementById('playerInfoLineVictory');
+    // player line
+    const playerInfoLine = document.getElementById('endPlayerInfo');
     if (playerInfoLine) {
-        const playerName = (window.localStorage && localStorage.getItem('guessRushPlayerName')) || state.playerName || '';
-        const initials = playerName.split(' ').map(w => w[0]).join('').toUpperCase().slice(0,2);
-        const tierOrder = ['platinum','gold','silver','bronze'];
+        const playerName = getItem('guessRushPlayerName') || state.playerName || '';
+        const initials = playerName.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
         let highestTier = 'bronze';
-        if (state.achievementsTiers) {
-            for (const tier of tierOrder) {
-                if (Object.values(state.achievementsTiers).some(arr => arr.includes(tier))) {
-                    highestTier = tier;
-                    break;
-                }
+        for (const tier of ['platinum','gold','silver','bronze']) {
+            if (state.achievementsTiers &&
+                Object.values(state.achievementsTiers).some(arr => arr.includes(tier))) {
+                highestTier = tier; break;
             }
         }
-        playerInfoLine.innerHTML = `
-            <span class="player-avatar player-tier-${highestTier}" style="width:2em;height:2em;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#ececec;font-weight:700;font-size:1.1em;">${escapeHtml(initials)}</span>
-            <span class="player-name" style="font-weight:600;">${escapeHtml(playerName)}</span>
-            <span class="player-tier-badge ${highestTier}" style="padding:0.18em 0.7em;border-radius:1em;font-size:0.98em;font-weight:500;background:var(--tier-${highestTier},#eee);color:#333;">${highestTier.charAt(0).toUpperCase() + highestTier.slice(1)}</span>
-        `;
+        playerInfoLine.classList.toggle('hidden', !playerName);
+        playerInfoLine.innerHTML = playerName ? `
+            <span class="player-avatar player-tier-${highestTier}">${escapeHtml(initials)}</span>
+            <span class="player-name">${escapeHtml(playerName)}</span>
+            <span class="player-tier-badge ${highestTier}">${cap(highestTier)}</span>` : '';
     }
-
-    const feedbackElement = document.getElementById('personalizedFeedbackVictory');
-    if (feedbackElement) {
-        let feedbackMessage = '';
-        if (gameData.numGuesses === 1) {
-            feedbackMessage = '🎯 Perfect! First try!';
-        } else if (gameData.numGuesses <= 3) {
-            feedbackMessage = `🚀 Excellent! Solved in ${gameData.numGuesses} guesses!`;
-        } else if (gameData.numGuesses <= 5) {
-            feedbackMessage = `👍 Great job! Solved in ${gameData.numGuesses} guesses!`;
-        } else if (gameData.numGuesses <= 8) {
-            feedbackMessage = `✅ Well done! Solved in ${gameData.numGuesses} guesses!`;
+    // personalized feedback
+    const feedbackEl = document.getElementById('endPersonalizedFeedback');
+    if (feedbackEl) {
+        if (win) {
+            const n = gameData.numGuesses;
+            let msg = n === 1 ? '🎯 Perfect! First try!'
+                : n <= 3 ? `🚀 Excellent! Solved in ${n} guesses!`
+                : n <= 5 ? `👍 Great job! Solved in ${n} guesses!`
+                : n <= 8 ? `✅ Well done! Solved in ${n} guesses!`
+                : `🎉 Victory! Solved in ${n} guesses!`;
+            if (gameData.winTime <= 30) msg += ' ⚡ Lightning fast!';
+            else if (gameData.winTime <= 60) msg += ' ⏱️ Quick thinking!';
+            feedbackEl.textContent = msg;
         } else {
-            feedbackMessage = `🎉 Victory! Solved in ${gameData.numGuesses} guesses!`;
+            const hist = gameData.guessHistory || [];
+            const diff = hist.length && gameData.targetNumber
+                ? Math.abs(hist[hist.length - 1].value - gameData.targetNumber) : null;
+            feedbackEl.textContent = diff === null ? "💪 Don't give up! Try again!"
+                : diff <= 2 ? '😱 So close! You were almost there!'
+                : diff <= 5 ? '😅 Almost got it! That was close!'
+                : diff <= 10 ? '🤔 Good effort! You were on the right track!'
+                : "💪 Keep trying! You'll get it next time!";
         }
-        
-        if (gameData.winTime <= 30) {
-            feedbackMessage += ' ⚡ Lightning fast!';
-        } else if (gameData.winTime <= 60) {
-            feedbackMessage += ' ⏱️ Quick thinking!';
-        }
-        
-        feedbackElement.textContent = feedbackMessage;
     }
-
-    const selfComparison = document.getElementById('selfComparisonVictory');
+    // perfect + target reveal
+    const wasPerfect = win && isPerfectGame(gameData.numGuesses, gameData.winTime, gameData.usedHelp);
+    const perfectIndicator = document.getElementById('perfectGameIndicator');
+    if (perfectIndicator) {
+        perfectIndicator.classList.toggle('hidden', !wasPerfect);
+        if (wasPerfect) setText('perfectGamesCount', state.stats.perfectGames || 0);
+        if (wasPerfect) triggerConfetti();
+    }
+    const targetReveal = document.getElementById('targetReveal');
+    if (targetReveal) {
+        targetReveal.classList.toggle('hidden', win);
+        if (!win) setText('targetNumber', gameData.targetNumber ?? '?');
+    }
+    // self comparison: logic compared BEFORE updating bests (#2)
+    const selfComparison = document.getElementById('endSelfComparison');
     if (selfComparison) {
-        const state = getGameState();
-        const mode = gameData.mode;
-        const score = gameData.score;
-        let bestScore = null;
-        if (state.stats && state.stats.bestByMode && mode && state.stats.bestByMode[mode] !== undefined && state.stats.bestByMode[mode] !== null && state.stats.bestByMode[mode] !== Infinity) {
-            bestScore = state.stats.bestByMode[mode];
-        }
-        if (bestScore !== null && bestScore !== undefined) {
-            if (score > bestScore) {
-                selfComparison.innerHTML = `<span class='arrow-best'>⭐</span> <b>New Personal Best!</b> <span style='color:#28a745;'>(+${score - bestScore})</span>`;
-            } else if (score === bestScore) {
-                selfComparison.innerHTML = `<span class='arrow-best'>⭐</span> <b>Tied Personal Best!</b>`;
-            } else {
-                selfComparison.innerHTML = `<span class='arrow-down'>↓</span> <span>Best: <b>${bestScore}</b></span> <span style='color:#dc3545;'>(-${bestScore - score})</span>`;
-            }
+        const pb = state.lastPersonalBest;
+        const score = gameData.score || 0;
+        if (win && pb && pb.isNew) {
+            selfComparison.innerHTML = `<span class="arrow-best">⭐</span> <b>New Personal Best!</b>` +
+                (pb.previous != null ? ` <span class="delta-up">(+${score - pb.previous})</span>` : '');
+        } else if (win && pb && pb.isTied) {
+            selfComparison.innerHTML = '<span class="arrow-best">⭐</span> <b>Tied Personal Best!</b>';
+        } else if (pb && pb.previous != null) {
+            selfComparison.innerHTML = `<span class="arrow-down">↓</span> <span>Best: <b>${pb.previous}</b></span>`;
         } else {
-            selfComparison.innerHTML = `<span>First game in this mode!</span>`;
+            selfComparison.innerHTML = win ? '<span class="arrow-best">⭐</span> <b>New Personal Best!</b>' : '';
         }
     }
-}
-
-function updateVictoryAchievements(achievements) {
-    const achievementsList = document.getElementById('victoryAchievementsList');
-    if (!achievementsList) return;
-    
-    achievementsList.innerHTML = '';
-    
-    if (achievements && achievements.length > 0) {
+    // achievements this round (#25 heading only claims unlocks that exist)
+    const achievements = gameData.achievements || [];
+    const achSection = document.getElementById('endAchievementsSection');
+    const achList = document.getElementById('endAchievementsList');
+    if (achSection && achList) {
+        achSection.classList.toggle('hidden', achievements.length === 0);
+        achList.innerHTML = '';
         achievements.forEach((achievement, index) => {
-            const achievementEl = document.createElement('div');
-            achievementEl.className = `achievement-victory ${achievement.tier}`;
-            achievementEl.style.animationDelay = `${index * 0.2}s`;
-            achievementEl.textContent = `${achievement.name} ${achievement.tier.charAt(0).toUpperCase() + achievement.tier.slice(1)}`;
-            achievementsList.appendChild(achievementEl);
+            const el = document.createElement('div');
+            el.className = `achievement-end ${achievement.tier}`;
+            el.style.animationDelay = `${index * 0.2}s`;
+            el.textContent = `${achievement.name} ${cap(achievement.tier)}`;
+            achList.appendChild(el);
         });
-    } else {
-        const noAchievements = document.createElement('div');
-        noAchievements.className = 'achievement-victory';
-        noAchievements.textContent = 'No achievements this round';
-        noAchievements.style.opacity = '0.7';
-        achievementsList.appendChild(noAchievements);
     }
+    updateNextAchievementHint();
+    showNearAchievementTracker(gameData); // #10 rendered in end modal
+    updateNearMissAnalysis(gameData);
+    // first-win name prompt
+    const namePrompt = document.getElementById('endNamePrompt');
+    if (namePrompt) {
+        const show = win && !getItem('guessRushPlayerName') &&
+            !getItem('guessRushNameSkipped') && (state.stats.gamesWon || 0) <= 1;
+        namePrompt.classList.toggle('hidden', !show);
+        const saveBtn = document.getElementById('endNameSave');
+        const skipBtn = document.getElementById('endNameSkip');
+        const nameInput = document.getElementById('endNameInput');
+        if (saveBtn) saveBtn.onclick = () => {
+            const name = nameInput.value.trim();
+            if (name) {
+                setItem('guessRushPlayerName', name);
+                setGameState(st => ({ ...st, playerName: name }));
+                updatePlayerNameDisplay(); updatePlayerProfile();
+            }
+            namePrompt.classList.add('hidden');
+        };
+        if (skipBtn) skipBtn.onclick = () => {
+            setItem('guessRushNameSkipped', true);
+            namePrompt.classList.add('hidden');
+        };
+    }
+    // daily share preview (no secret, either result)
+    const dailyPreview = document.getElementById('endDailyShare');
+    if (dailyPreview) {
+        const isDaily = gameData.mode === 'daily';
+        dailyPreview.classList.toggle('hidden', !isDaily);
+        if (isDaily) dailyPreview.textContent = buildShareText(lastResult);
+    }
+    const shareFeedback = document.getElementById('endShareFeedback');
+    if (shareFeedback) shareFeedback.textContent = '';
+    const wire = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+    wire('endShareWhatsApp', () => shareResultTo('whatsapp', lastResult, shareFeedback));
+    wire('endShareFacebook', () => shareResultTo('facebook', lastResult, shareFeedback));
+    wire('endShareCopy', () => shareResultTo('copy', lastResult, shareFeedback));
+    wire('endChallengeFriend', () => copyChallengeLink(lastResult, shareFeedback));
+    setText('endPlayAgain', win ? 'Play Again' : 'Try Again');
+    // #1: Play Again, Close, Esc and backdrop all end in a playable
+    // state — a fresh game (or, for a finished Daily, the enabled
+    // permanent New Game button focused). Never a disabled input
+    // with no way forward.
+    const finish = (again) => {
+        closeModalEl(modal, { runOnClose: false });
+        if (gameData.mode === 'daily' && !again) {
+            const ng = document.getElementById('newGameBtn');
+            if (ng) ng.focus();
+            return;
+        }
+        startNewGame();
+        if (elements.guessInput && !elements.guessInput.disabled) elements.guessInput.focus();
+        else { const ng = document.getElementById('newGameBtn'); if (ng) ng.focus(); }
+    };
+    wire('endPlayAgain', () => finish(true));
+    wire('endClose', () => finish(false));
+    modal.onclick = (e) => { if (e.target === modal) finish(false); };
+    openModalEl(modal, {
+        initialFocus: document.getElementById('endPlayAgain'),
+        onClose: () => finish(false) // Esc path
+    });
 }
+// Back-compat names for importers; both are the one modal now.
+export const showEnhancedVictoryScreen = (d) => showEndGameModal({ ...d, win: true });
+export const showEnhancedGameOverScreen = (d) => showEndGameModal({ ...d, win: false });
 
 function updateNextAchievementHint() {
     const state = getGameState();
     const hintContainer = document.getElementById('nextAchievementHint');
     const hintText = document.getElementById('nextAchievementText');
-    
     if (!hintContainer || !hintText) return;
-    
     findNextAchievement(state).then(nextAchievement => {
         if (nextAchievement) {
             hintText.textContent = nextAchievement.description;
             hintContainer.classList.remove('hidden');
+            const section = document.getElementById('endAchievementsSection');
+            if (section) section.classList.remove('hidden');
+            const heading = document.getElementById('endAchievementsHeading');
+            const list = document.getElementById('endAchievementsList');
+            if (heading && list && !list.children.length)
+                heading.textContent = 'Next achievement';
         } else {
             hintContainer.classList.add('hidden');
         }
     });
 }
-
 async function findNextAchievement(state) {
     const { tieredAchievements } = await import('./achievements.js');
-    
     for (const [name, tiers] of Object.entries(tieredAchievements)) {
         for (const tierData of tiers) {
             const currentTier = state.achievementsTiers[name] ? state.achievementsTiers[name][0] : null;
             const tierIndex = ['bronze', 'silver', 'gold', 'platinum'].indexOf(tierData.tier);
             const currentIndex = currentTier ? ['bronze', 'silver', 'gold', 'platinum'].indexOf(currentTier) : -1;
-            
-            if (tierIndex > currentIndex) {
-                if (tierData.condition) {
-                    return {
-                        name,
-                        tier: tierData.tier,
-                        description: tierData.description
-                    };
-                }
+            if (tierIndex > currentIndex && tierData.condition) {
+                return { name, tier: tierData.tier, description: tierData.description };
             }
         }
     }
-    
     return null;
 }
-
-function setupVictoryScreenListeners(modal) {
-    const playAgainBtn = document.getElementById('victoryPlayAgain');
-    if (playAgainBtn) {
-        playAgainBtn.onclick = () => {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            startNewGame();
-        };
-    }
-    
-    const closeBtn = document.getElementById('victoryClose');
-    if (closeBtn) {
-        closeBtn.onclick = () => {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            if (getGameState().gameMode !== 'daily') startNewGame();
-        };
-    }
-    
-    const shareWhatsApp = document.getElementById('shareWhatsApp');
-    const shareFacebook = document.getElementById('shareFacebook');
-    const copyResult = document.getElementById('copyResult');
-    
-    if (shareWhatsApp) {
-        shareWhatsApp.onclick = () => shareToWhatsApp();
-    }
-    
-    if (shareFacebook) {
-        shareFacebook.onclick = () => shareToFacebook();
-    }
-    
-    if (copyResult) {
-        copyResult.onclick = () => copyResultToClipboard();
-    }
-    
-    const escListener = (e) => {
-        if (e.key === 'Escape') {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            document.removeEventListener('keydown', escListener);
-        }
-    };
-    document.addEventListener('keydown', escListener);
-}
-
-function shareToWhatsApp() {
-    const shareText = generateShareText();
-    const url = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
-    window.open(url, '_blank');
-}
-
-function shareToFacebook() {
-    const shareText = generateShareText();
-    const url = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(window.location.href)}&quote=${encodeURIComponent(shareText)}`;
-    window.open(url, '_blank');
-}
-
-async function copyResultToClipboard() {
-    const shareText = generateShareText();
-    try {
-        await navigator.clipboard.writeText(shareText);
-        
-        const copyBtn = document.getElementById('copyResult');
-        if (copyBtn) {
-            const originalText = copyBtn.innerHTML;
-            copyBtn.innerHTML = '<span class="share-icon">✅</span> Copied!';
-            setTimeout(() => {
-                copyBtn.innerHTML = originalText;
-            }, 2000);
-        }
-    } catch (err) {
-        console.error('Failed to copy text: ', err);
-    }
-}
-
-function generateShareText() {
-    const state = getGameState();
-    const perfectGames = state.stats.perfectGames || 0;
-    
-    let text = `🎉 Just won a game in GuessRush! 🎉\n`;
-    text += `Perfect Games: ${perfectGames} ⭐\n`;
-    text += `Can you beat my score? Play now!\n`;
-    text += `🔗 ${window.location.href}`;
-    
-    return text;
-}
-
-function updateGameOverScreenContent(gameData) {
-    const state = getGameState();
-    const playerInfoLine = document.getElementById('playerInfoLineGameOver');
-    if (playerInfoLine) {
-        const playerName = (window.localStorage && localStorage.getItem('guessRushPlayerName')) || state.playerName || '';
-        const initials = playerName.split(' ').map(w => w[0]).join('').toUpperCase().slice(0,2);
-        const tierOrder = ['platinum','gold','silver','bronze'];
-        let highestTier = 'bronze';
-        if (state.achievementsTiers) {
-            for (const tier of tierOrder) {
-                if (Object.values(state.achievementsTiers).some(arr => arr.includes(tier))) {
-                    highestTier = tier;
-                    break;
-                }
-            }
-        }
-        playerInfoLine.innerHTML = `
-            <span class="player-avatar player-tier-${highestTier}" style="width:2em;height:2em;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#ececec;font-weight:700;font-size:1.1em;">${escapeHtml(initials)}</span>
-            <span class="player-name" style="font-weight:600;">${escapeHtml(playerName)}</span>
-            <span class="player-tier-badge ${highestTier}" style="padding:0.18em 0.7em;border-radius:1em;font-size:0.98em;font-weight:500;background:var(--tier-${highestTier},#eee);color:#333;">${highestTier.charAt(0).toUpperCase() + highestTier.slice(1)}</span>
-        `;
-    }
-    const targetNumber = document.getElementById('targetNumber');
-    if (targetNumber) {
-        targetNumber.textContent = gameData.targetNumber || '?';
-    }
-    
-    const gameOverAttempts = document.getElementById('gameOverAttempts');
-    const gameOverTime = document.getElementById('gameOverTime');
-    const gameOverMode = document.getElementById('gameOverMode');
-    const gameOverSubtitle = document.getElementById('gameOverSubtitle');
-    
-    if (gameOverAttempts) gameOverAttempts.textContent = gameData.numGuesses || 0;
-    if (gameOverTime) gameOverTime.textContent = `${gameData.winTime || 0} sec`;
-    if (gameOverMode) {
-        const modeName = gameData.mode ? gameData.mode.charAt(0).toUpperCase() + gameData.mode.slice(1) : 'Classic';
-        gameOverMode.textContent = modeName;
-    }
-    
-    if (gameOverSubtitle) {
-        const modeName = gameData.mode ? gameData.mode.charAt(0).toUpperCase() + gameData.mode.slice(1) : '';
-        const diffName = gameData.difficulty ? gameData.difficulty.charAt(0).toUpperCase() + gameData.difficulty.slice(1) : '';
-        let subtitle = `${modeName} Mode – ${diffName}`;
-        if (gameData.usedHelp) subtitle += ' – Hints Used';
-        else subtitle += ' – No Hints Used';
-        gameOverSubtitle.textContent = subtitle;
-    }
-    
-    updateNearMissAnalysis(gameData);
-
-    const feedbackElement = document.getElementById('personalizedFeedbackGameOver');
-    if (feedbackElement) {
-        const guessHistory = gameData.guessHistory || [];
-        const targetNumber = gameData.targetNumber;
-        
-        let feedbackMessage = '';
-        if (guessHistory.length > 0 && targetNumber) {
-            const lastGuess = guessHistory[guessHistory.length - 1];
-            const difference = Math.abs(lastGuess.value - targetNumber);
-            
-            if (difference <= 2) {
-                feedbackMessage = '😱 So close! You were almost there!';
-            } else if (difference <= 5) {
-                feedbackMessage = '😅 Almost got it! That was close!';
-            } else if (difference <= 10) {
-                feedbackMessage = '🤔 Good effort! You were on the right track!';
-            } else {
-                feedbackMessage = '💪 Keep trying! You\'ll get it next time!';
-            }
-        } else {
-            feedbackMessage = '💪 Don\'t give up! Try again!';
-        }
-        
-        feedbackElement.textContent = feedbackMessage;
-    }
-
-    const selfComparison = document.getElementById('selfComparisonGameOver');
-    if (selfComparison) {
-        const state = getGameState();
-        const mode = gameData.mode;
-        let score = (typeof gameData.score === 'number' && !isNaN(gameData.score)) ? gameData.score : 0;
-        let bestScore = null;
-        if (state.stats && state.stats.bestByMode && mode && state.stats.bestByMode[mode] !== undefined && state.stats.bestByMode[mode] !== null && state.stats.bestByMode[mode] !== Infinity) {
-            bestScore = state.stats.bestByMode[mode];
-        }
-        if (bestScore !== null && bestScore !== undefined && !isNaN(bestScore)) {
-            if (score > bestScore) {
-                selfComparison.innerHTML = `<span class='arrow-best'>⭐</span> <b>New Personal Best!</b> <span style='color:#28a745;'>(+${score - bestScore})</span>`;
-            } else if (score === bestScore) {
-                selfComparison.innerHTML = `<span class='arrow-best'>⭐</span> <b>Tied Personal Best!</b>`;
-            } else {
-                const diff = bestScore - score;
-                selfComparison.innerHTML = `<span class='arrow-down'>↓</span> <span>Best: <b>${bestScore}</b></span> ${(!isNaN(diff) ? `<span style='color:#dc3545;'>(-${diff})</span>` : '')}`;
-            }
-        } else {
-            selfComparison.innerHTML = `<span>First game in this mode!</span>`;
-        }
-    }
-}
-
 function updateNearMissAnalysis(gameData) {
-    const nearMissContainer = document.getElementById('nearMissAnalysis');
-    const nearMissText = document.getElementById('nearMissText');
-    
-    if (!nearMissContainer || !nearMissText) return;
-    
-    const guessHistory = gameData.guessHistory || [];
-    const targetNumber = gameData.targetNumber;
-    
-    if (!targetNumber || guessHistory.length === 0) {
-        nearMissContainer.classList.add('hidden');
+    const container = document.getElementById('nearMissAnalysis');
+    const text = document.getElementById('nearMissText');
+    if (!container || !text) return;
+    const hist = gameData.guessHistory || [];
+    const target = gameData.targetNumber;
+    if (gameData.win || !target || hist.length === 0) {
+        container.classList.add('hidden');
         return;
     }
-    
-    let closestGuess = null;
-    let minDifference = Infinity;
-    
-    guessHistory.forEach(guess => {
-        const difference = Math.abs(guess.value - targetNumber);
-        if (difference < minDifference) {
-            minDifference = difference;
-            closestGuess = guess;
-        }
-    });
-    
+    let closest = null, minDiff = Infinity;
+    for (const g of hist) {
+        const d = Math.abs(g.value - target);
+        if (d < minDiff) { minDiff = d; closest = g; }
+    }
     const range = gameData.maxRange - gameData.minRange;
-    const nearMissThreshold = Math.max(5, Math.floor(range * 0.1));
-    
-    if (minDifference <= nearMissThreshold && closestGuess) {
-        nearMissContainer.classList.remove('hidden');
-        
-        let analysisText = '';
-        if (minDifference <= 2) {
-            analysisText = `You were only ${minDifference} away! That's incredibly close!`;
-        } else if (minDifference <= 5) {
-            analysisText = `You were ${minDifference} numbers away. Almost got it!`;
-        } else if (minDifference <= 10) {
-            analysisText = `You were ${minDifference} numbers away. Good effort!`;
-        } else {
-            analysisText = `You were ${minDifference} numbers away. Keep trying!`;
-        }
-        
-        if (closestGuess.value < targetNumber) {
-            analysisText += ' The number was higher than your closest guess.';
-        } else {
-            analysisText += ' The number was lower than your closest guess.';
-        }
-        
-        nearMissText.textContent = analysisText;
+    if (minDiff <= Math.max(5, Math.floor(range * 0.1)) && closest) {
+        container.classList.remove('hidden');
+        let msg = minDiff <= 2 ? `You were only ${minDiff} away! That's incredibly close!`
+            : minDiff <= 5 ? `You were ${minDiff} numbers away. Almost got it!`
+            : minDiff <= 10 ? `You were ${minDiff} numbers away. Good effort!`
+            : `You were ${minDiff} numbers away. Keep trying!`;
+        msg += closest.value < target
+            ? ' The number was higher than your closest guess.'
+            : ' The number was lower than your closest guess.';
+        text.textContent = msg;
     } else {
-        nearMissContainer.classList.add('hidden');
+        container.classList.add('hidden');
     }
 }
-
-function setupGameOverScreenListeners(modal) {
-    const tryAgainBtn = document.getElementById('gameOverPlayAgain');
-    if (tryAgainBtn) {
-        tryAgainBtn.onclick = () => {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            startNewGame();
-        };
-    }
-    
-    const closeBtn = document.getElementById('gameOverClose');
-    if (closeBtn) {
-        closeBtn.onclick = () => {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            if (getGameState().gameMode !== 'daily') startNewGame();
-        };
-    }
-    
-    const shareDefeatWhatsApp = document.getElementById('shareDefeatWhatsApp');
-    const shareDefeatFacebook = document.getElementById('shareDefeatFacebook');
-    const copyDefeatResult = document.getElementById('copyDefeatResult');
-    
-    if (shareDefeatWhatsApp) {
-        shareDefeatWhatsApp.onclick = () => shareDefeatToWhatsApp();
-    }
-    
-    if (shareDefeatFacebook) {
-        shareDefeatFacebook.onclick = () => shareDefeatToFacebook();
-    }
-    
-    if (copyDefeatResult) {
-        copyDefeatResult.onclick = () => copyDefeatResultToClipboard();
-    }
-    
-    const escListener = (e) => {
-        if (e.key === 'Escape') {
-            modal.classList.add('hidden');
-            document.body.style.overflow = '';
-            document.removeEventListener('keydown', escListener);
-        }
-    };
-    document.addEventListener('keydown', escListener);
-}
-
-function shareDefeatToWhatsApp() {
-    const shareText = generateDefeatShareText();
-    const url = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
-    window.open(url, '_blank');
-}
-
-function shareDefeatToFacebook() {
-    const shareText = generateDefeatShareText();
-    const url = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(window.location.href)}&quote=${encodeURIComponent(shareText)}`;
-    window.open(url, '_blank');
-}
-
-async function copyDefeatResultToClipboard() {
-    const shareText = generateDefeatShareText();
-    try {
-        await navigator.clipboard.writeText(shareText);
-        const copyBtn = document.getElementById('copyDefeatResult');
-        if (copyBtn) {
-            const originalText = copyBtn.innerHTML;
-            copyBtn.innerHTML = '<span class="share-icon">✅</span> Copied!';
-            setTimeout(() => {
-                copyBtn.innerHTML = originalText;
-            }, 2000);
-        }
-    } catch (err) {
-        console.error('Failed to copy text: ', err);
-    }
-}
-
-function generateDefeatShareText() {
-    const state = getGameState();
-    const perfectGames = state.stats.perfectGames || 0;
-    
-    const defeatMessages = [
-        "😅 Just lost a game in GuessRush! The number was right there...",
-        "🤦‍♂️ Epic fail in GuessRush! Can you do better?",
-        "😤 Lost again in GuessRush! This game is harder than it looks!",
-        "🎯 So close yet so far in GuessRush! The number was teasing me!",
-        "💀 Another defeat in GuessRush! My guessing skills need work!",
-        "😵‍💫 Lost in GuessRush! The number was playing hide and seek!",
-        "🤡 Epic guessing fail in GuessRush! Can you beat my record?",
-        "😭 Defeated by a random number in GuessRush! The struggle is real!"
-    ];
-    
-    const randomMessage = defeatMessages[Math.floor(Math.random() * defeatMessages.length)];
-    
-    let text = `${randomMessage}\n`;
-    text += `Perfect Games: ${perfectGames} ⭐\n`;
-    text += `Think you can do better? Try it!\n`;
-    text += `🔗 ${window.location.href}`;
-    
-    return text;
-} 
-
-async function showNearAchievementTracker(type, gameData) {
-    const panel = document.getElementById(type === 'Victory' ? 'nearAchievementVictory' : 'nearAchievementGameOver');
+async function showNearAchievementTracker(gameData) {
+    const panel = document.getElementById('endNearAchievement');
     if (!panel) return;
     panel.innerHTML = '';
+    panel.classList.add('hidden');
     const state = getGameState();
     const { tieredAchievements } = await import('./achievements.js');
     const tierOrder = ['bronze','silver','gold','platinum'];
+    const thresholds = { 'Total Wins':[1,10,25,50], 'Perfect Game':[1,3,5,10], 'Streak Master':[1,4,8,12] };
+    const current = { 'Total Wins': state.stats?.gamesWon,
+        'Perfect Game': state.stats?.perfectGames, 'Streak Master': state.streakCurrent };
     for (const [name, tiers] of Object.entries(tieredAchievements)) {
-        for (let i = 0; i < tiers.length; i++) {
-            const tierData = tiers[i];
-            const currentTier = state.achievementsTiers[name] ? state.achievementsTiers[name][0] : null;
+        if (!(name in thresholds) || current[name] === undefined) continue;
+        for (const tierData of tiers) {
             const tierIndex = tierOrder.indexOf(tierData.tier);
-            const currentIndex = currentTier ? tierOrder.indexOf(currentTier) : -1;
-            if (tierIndex > currentIndex) {
-                let near = false, needed = null;
-                if (name === 'Total Wins' && state.stats && state.stats.gamesWon !== undefined) {
-                    const winsNeeded = [1,10,25,50][tierIndex] - state.stats.gamesWon;
-                    if (winsNeeded > 0 && winsNeeded <= 2) {
-                        near = true; needed = winsNeeded;
-                    }
-                } else if (name === 'Perfect Game' && state.stats && state.stats.perfectGames !== undefined) {
-                    const perfectNeeded = [1,3,5,10][tierIndex] - state.stats.perfectGames;
-                    if (perfectNeeded > 0 && perfectNeeded <= 2) {
-                        near = true; needed = perfectNeeded;
-                    }
-                } else if (name === 'Streak Master' && state.streakCurrent !== undefined) {
-                    const streakNeeded = [1,4,8,12][tierIndex] - state.streakCurrent;
-                    if (streakNeeded > 0 && streakNeeded <= 2) {
-                        near = true; needed = streakNeeded;
-                    }
-                }
-                if (near) {
-                    panel.innerHTML = `<span class='hint-icon'>💡</span> <span>Only <span class='hint-number'>${needed}</span> more to unlock <b>${name} (${tierData.tier.charAt(0).toUpperCase() + tierData.tier.slice(1)})</b>!</span>`;
-                    return;
-                }
+            const cur = state.achievementsTiers[name]?.[0];
+            const curIndex = cur ? tierOrder.indexOf(cur) : -1;
+            if (tierIndex <= curIndex) continue;
+            const needed = thresholds[name][tierIndex] - current[name];
+            if (needed > 0 && needed <= 2) {
+                panel.innerHTML = `<span class="hint-icon">💡</span> <span>Only <span class="hint-number">${needed}</span> more to unlock <b>${escapeHtml(name)} (${cap(tierData.tier)})</b>!</span>`;
+                panel.classList.remove('hidden');
+                return;
             }
         }
     }
-    panel.innerHTML = '';
-} 
+}

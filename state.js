@@ -1,3 +1,5 @@
+import { deepClone } from './logic.js';
+
 // Secure variable to store the current number, not accessible via window object
 let secureCurrentNumber = null;
 
@@ -13,7 +15,20 @@ const _gameState = {
     maxRange: 100,
     gameMode: 'classic',
     difficulty: 'easy',
+    gameOver: false,
     usedHelp: false,
+    hintsUsed: 0,
+    chaosStarted: false,
+    isTransitioning: false,
+    timeLeft: null,
+    chaosCountdownInterval: null,
+    chaosTimeout: null,
+    blitzInterval: null,
+    blitzTimeout: null,
+    botTimeout: null,
+    streakCurrent: 0,
+    streakMaxRange: 100,
+    playerName: '',
     achievements: new Set(),
     chaosInterval: null,
     streak: {
@@ -29,17 +44,17 @@ const _gameState = {
         bestScore: Infinity,
         totalAttempts: 0,
         bestByMode: {
-            classic: Infinity,
-            chaos: Infinity,
-            math: Infinity,
-            daily: Infinity
+            classic: Infinity, chaos: Infinity, math: Infinity, daily: Infinity,
+            streak: Infinity, reverse: Infinity, blitz: Infinity, sudden: Infinity,
+            breakthebot: Infinity, doublechaos: Infinity, practice: Infinity
         },
         dailyStats: {
             daysPlayed: 0,
             daysWon: 0,
             currentStreak: 0,
             maxStreak: 0,
-            lastWinDate: null
+            lastWinDate: null,
+            lastPlayedDate: null
         },
         totalScore: 0,
         modesWon: {},
@@ -55,7 +70,8 @@ const _gameState = {
             doublechaos: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
             streak: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
             sudden: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-            reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
+            reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
+            practice: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
         },
         advancedStats: {
             classic: {
@@ -117,6 +133,18 @@ const _gameState = {
                 medium: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
                 hard: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
                 chaos: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 }
+            },
+            daily: {
+                easy: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                medium: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                hard: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                chaos: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 }
+            },
+            practice: {
+                easy: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                medium: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                hard: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                chaos: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 }
             }
         },
         ranking: {
@@ -127,7 +155,7 @@ const _gameState = {
             titles: ['Novice', 'Apprentice', 'Explorer', 'Strategist', 'Mastermind', 'Virtuoso', 'Legend', 'Mythic', 'Divine', 'Transcendent']
         }
     },
-    botGuesses: new Set(),
+    botGuesses: [],
     botWon: false,
     botInterval: null,
     startTime: null,
@@ -160,19 +188,10 @@ const _gameState = {
 };
 
 export function getGameState() {
-    const clone = JSON.parse(JSON.stringify(_gameState));
-    if (Array.isArray(clone.botGuessedNumbers)) {
-        clone.botGuessedNumbers = new Set(clone.botGuessedNumbers);
-    } else if (!(clone.botGuessedNumbers instanceof Set)) {
-        clone.botGuessedNumbers = new Set([]);
-    }
-
-    if (clone.botGuesses instanceof Set) {
-        clone.botGuesses = Array.from(clone.botGuesses);
-    } else if (!Array.isArray(clone.botGuesses)) {
-        clone.botGuesses = [];
-    }
-    return clone;
+    // Proper deep clone: Sets (achievements, botGuessedNumbers) and
+    // Infinity (bestScore, unlimited attempts) survive intact.
+    // Timer ids in state are plain numbers or null, so they clone safely.
+    return deepClone(_gameState);
 }
 
 export function setGameState(updater) {
@@ -201,6 +220,11 @@ export function setGameState(updater) {
         } catch {
             _gameState.achievements = new Set();
         }
+    }
+    if (!Array.isArray(_gameState.botGuesses)) {
+        _gameState.botGuesses = _gameState.botGuesses instanceof Set
+            ? Array.from(_gameState.botGuesses)
+            : [];
     }
     if (_gameState.botGuessedNumbers && !(_gameState.botGuessedNumbers instanceof Set)) {
         if (Array.isArray(_gameState.botGuessedNumbers)) {

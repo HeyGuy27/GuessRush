@@ -187,7 +187,6 @@ export function evaluateEasterEggs(currentGuess, targetNumber, isWin, attemptNum
                     window.dispatchEvent(new CustomEvent('newDiscovery', { 
                         detail: { id: eggId, message: finalMessage } 
                     }));
-                    console.log("New Discovery Unlocked: " + eggId);
                 } else {
                     // Already discovered, do not show popup again
                     setGameState(state => ({ ...state, easterEggs: easterEggs }));

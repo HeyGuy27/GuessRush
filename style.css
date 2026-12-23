@@ -4576,3 +4576,123 @@ button, .reset-button, .hint-button, .share-result-btn, .share-button, .close-bu
     transform: translateY(-100%);
   }
 }
+
+/* Light & Pastel contrast fixes: several components hard-code near-white
+   text (#f8fafc) that was invisible on the light card background. */
+[data-theme="light"] .mode-explanation,
+[data-theme="pastel"] .mode-explanation,
+[data-theme="light"] .difficulty-explanation,
+[data-theme="pastel"] .difficulty-explanation,
+[data-theme="light"] .game-info,
+[data-theme="pastel"] .game-info,
+[data-theme="light"] .game-info p,
+[data-theme="pastel"] .game-info p,
+[data-theme="light"] .achievements h2,
+[data-theme="pastel"] .achievements h2,
+[data-theme="light"] .game-stats h2,
+[data-theme="pastel"] .game-stats h2,
+[data-theme="light"] .daily-challenge-info,
+[data-theme="pastel"] .daily-challenge-info,
+[data-theme="light"] .daily-challenge-info h2,
+[data-theme="pastel"] .daily-challenge-info h2,
+[data-theme="light"] .daily-challenge-info p,
+[data-theme="pastel"] .daily-challenge-info p,
+[data-theme="light"] .stat-item .stat-value,
+[data-theme="pastel"] .stat-item .stat-value,
+[data-theme="light"] .stat-item .stat-label,
+[data-theme="pastel"] .stat-item .stat-label,
+[data-theme="light"] .no-achievements,
+[data-theme="pastel"] .no-achievements,
+[data-theme="light"] .achievement-earned,
+[data-theme="pastel"] .achievement-earned,
+[data-theme="light"] .ach-desc,
+[data-theme="pastel"] .ach-desc,
+[data-theme="light"] .player-name-display,
+[data-theme="pastel"] .player-name-display,
+[data-theme="light"] .math-hints-info,
+[data-theme="pastel"] .math-hints-info,
+[data-theme="light"] .guess-history,
+[data-theme="pastel"] .guess-history,
+[data-theme="light"] .guess-history .guess-item,
+[data-theme="pastel"] .guess-history .guess-item,
+[data-theme="light"] .timer-text,
+[data-theme="pastel"] .timer-text,
+[data-theme="light"] .mode-selector label,
+[data-theme="pastel"] .mode-selector label,
+[data-theme="light"] .difficulty-selector label,
+[data-theme="pastel"] .difficulty-selector label,
+[data-theme="light"] .hint-button,
+[data-theme="pastel"] .hint-button {
+    color: var(--text-color) !important;
+}
+
+[data-theme="light"] .guess-history .guess-item.correct,
+[data-theme="pastel"] .guess-history .guess-item.correct,
+[data-theme="light"] .guess-history .guess-item.hot,
+[data-theme="pastel"] .guess-history .guess-item.hot,
+[data-theme="light"] .guess-history .guess-item.cold,
+[data-theme="pastel"] .guess-history .guess-item.cold {
+    color: #ffffff !important;
+}
+
+[data-theme="light"] .modal-content:not(.victory-screen-content):not(.game-over-screen-content),
+[data-theme="pastel"] .modal-content:not(.victory-screen-content):not(.game-over-screen-content),
+[data-theme="light"] .modal-content:not(.victory-screen-content):not(.game-over-screen-content) h2,
+[data-theme="pastel"] .modal-content:not(.victory-screen-content):not(.game-over-screen-content) h2,
+[data-theme="light"] .modal-content:not(.victory-screen-content):not(.game-over-screen-content) h3,
+[data-theme="pastel"] .modal-content:not(.victory-screen-content):not(.game-over-screen-content) h3,
+[data-theme="light"] .personal-stats-section,
+[data-theme="pastel"] .personal-stats-section,
+[data-theme="light"] .personal-stats-section h3,
+[data-theme="pastel"] .personal-stats-section h3,
+[data-theme="light"] .secondary-stat-value,
+[data-theme="pastel"] .secondary-stat-value,
+[data-theme="light"] .secondary-stat-label,
+[data-theme="pastel"] .secondary-stat-label,
+[data-theme="light"] .advanced-stat-value,
+[data-theme="pastel"] .advanced-stat-value,
+[data-theme="light"] .advanced-stat-label,
+[data-theme="pastel"] .advanced-stat-label,
+[data-theme="light"] .player-rank-title,
+[data-theme="pastel"] .player-rank-title,
+[data-theme="light"] .player-rank-level,
+[data-theme="pastel"] .player-rank-level,
+[data-theme="light"] .player-rank-progress-text,
+[data-theme="pastel"] .player-rank-progress-text,
+[data-theme="light"] .mode-best-name-cyber,
+[data-theme="pastel"] .mode-best-name-cyber,
+[data-theme="light"] .mode-best-score-cyber,
+[data-theme="pastel"] .mode-best-score-cyber,
+[data-theme="light"] .mode-score,
+[data-theme="pastel"] .mode-score,
+[data-theme="light"] .daily-stat,
+[data-theme="pastel"] .daily-stat,
+[data-theme="light"] .streak-stat,
+[data-theme="pastel"] .streak-stat,
+[data-theme="light"] .summary-label,
+[data-theme="pastel"] .summary-label,
+[data-theme="light"] .summary-value,
+[data-theme="pastel"] .summary-value {
+    color: var(--text-color) !important;
+}
+
+[data-theme="light"] .personal-stats-section,
+[data-theme="pastel"] .personal-stats-section,
+[data-theme="light"] .secondary-stats-list,
+[data-theme="pastel"] .secondary-stats-list,
+[data-theme="light"] .player-rank-card,
+[data-theme="pastel"] .player-rank-card,
+[data-theme="light"] .advanced-stat-item,
+[data-theme="pastel"] .advanced-stat-item,
+[data-theme="light"] .mode-best-card-cyber,
+[data-theme="pastel"] .mode-best-card-cyber,
+[data-theme="light"] .personal-stat-item,
+[data-theme="pastel"] .personal-stat-item {
+    background: #eef2f7 !important;
+    color: var(--text-color) !important;
+}
+
+[data-theme="light"] .stats-tabs .tab-btn:not(.active),
+[data-theme="pastel"] .stats-tabs .tab-btn:not(.active) {
+    color: var(--text-color);
+}

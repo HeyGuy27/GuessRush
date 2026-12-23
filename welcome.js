@@ -1,6 +1,7 @@
 import { getItem, setItem } from './storage.js';
 import { setGameState } from './state.js';
 import { updatePlayerNameDisplay } from './ui.js';
+import { parseGuessInput } from './logic.js';
 
 let currentStep = 1;
 let playerName = '';
@@ -124,9 +125,10 @@ function startTutorial() {
 }
 
 function handleTutorialGuess() {
-    const guess = parseInt(tutorialGuessInput.value);
-    
-    if (isNaN(guess) || guess < 1 || guess > 10) {
+    const parsed = parseGuessInput(tutorialGuessInput.value, 1, 10);
+    const guess = parsed.value;
+
+    if (!parsed.ok) {
         tutorialFeedback.textContent = 'Please enter a number between 1 and 10';
         tutorialFeedback.style.color = '#dc3545';
         return;

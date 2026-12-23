@@ -1,17 +1,17 @@
 import { tierNames } from './config.js';
-import { showAchievementNotification, updateAchievementsDisplay, saveToLocalStorage } from './ui.js';
 import { setGameState, _internalGameState } from './state.js';
 import {
-    achievementDescriptions, tieredAchievements, isGameMasterEarned
+    achievementDescriptions, tieredAchievements, isGameMasterEarned,
+    findNextAchievement, getNearAchievementTracker, getAchievementProgress
 } from './logic.js';
 
-export { achievementDescriptions, tieredAchievements };
+export { achievementDescriptions, tieredAchievements,
+    findNextAchievement, getNearAchievementTracker, getAchievementProgress };
 
 function ensureAchievementContainers(gameState) {
     if (!(gameState.achievements instanceof Set)) {
         gameState.achievements = new Set(
-            Array.isArray(gameState.achievements) ? gameState.achievements : []
-        );
+            Array.isArray(gameState.achievements) ? gameState.achievements : []);
     }
     if (!gameState.achievementsTiers || typeof gameState.achievementsTiers !== 'object') {
         gameState.achievementsTiers = {};
@@ -35,8 +35,7 @@ export function unlockAchievement(gameState, name, tier = null) {
         ...(Array.isArray(internal.achievementsTiers[name]) ? internal.achievementsTiers[name] : [])
     ];
     const highest = currentTiers.reduce(
-        (max, t) => Math.max(max, tierNames.indexOf(t)), -1
-    );
+        (max, t) => Math.max(max, tierNames.indexOf(t)), -1);
     if (tierNames.indexOf(tier) <= highest) return false;
 
     gameState.achievementsTiers[name] = [tier];
@@ -44,11 +43,9 @@ export function unlockAchievement(gameState, name, tier = null) {
     internal.achievementsTiers[name] = [tier];
     internal.achievements.add(name);
 
-    showAchievementNotification(name, tier);
     setGameState(state => {
         const already = state.achievementsEarnedThisRound.some(
-            a => a.name === name && a.tier === tier
-        );
+            a => a.name === name && a.tier === tier);
         return already ? {} : {
             achievementsEarnedThisRound: [
                 ...state.achievementsEarnedThisRound.filter(a => a.name !== name),
@@ -56,8 +53,16 @@ export function unlockAchievement(gameState, name, tier = null) {
             ]
         };
     });
-    updateAchievementsDisplay();
-    saveToLocalStorage();
+    // UI is loaded lazily (#90): no static achievements<->ui cycle, so
+    // the logic layer imports cleanly in Node/tests. In the browser
+    // ui.js is already loaded and this resolves immediately.
+    if (typeof document !== 'undefined') {
+        import('./ui.js').then(mod => {
+            mod.showAchievementNotification(name, tier);
+            mod.updateAchievementsDisplay();
+            mod.saveToLocalStorage();
+        }).catch(() => {});
+    }
 
     if (name !== 'Game Master') checkSecretAchievement(internal);
     return true;

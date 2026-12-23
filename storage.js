@@ -1,39 +1,28 @@
 import { serializeValue, deserializeValue } from './logic.js';
+import { EASTER_EGGS } from './config.js';
 
-/**
- * Safe localStorage get
- * @param {string} key
- * @returns {any|null}
- */
+// Storage only (#90): no DOM/window UI calls from here. Callers decide
+// how to surface a false/null result.
+
+const PLAIN_KEYS = new Set(['guessRushTheme', 'guessRushPlayerName', 'guessRushWelcomeCompleted']);
+
 export function getItem(key) {
     try {
-        if (key === 'guessRushTheme' || key === 'guessRushPlayerName' || key === 'guessRushWelcomeCompleted') {
+        if (PLAIN_KEYS.has(key)) {
             const value = localStorage.getItem(key);
-            if (key === 'guessRushWelcomeCompleted') {
-                return value === 'true';
-            }
-            return value;
+            return key === 'guessRushWelcomeCompleted' ? value === 'true' : value;
         }
         const raw = localStorage.getItem(key);
         return raw === null ? null : deserializeValue(JSON.parse(raw));
     } catch (e) {
-        if (typeof window !== 'undefined' && window.displayFeedbackMessage) {
-            window.displayFeedbackMessage('Could not load data from storage.', 'error');
-        }
         console.warn('Storage get error:', e);
         return null;
     }
 }
 
-/**
- * Safe localStorage set
- * @param {string} key
- * @param {any} value
- * @returns {boolean}
- */
 export function setItem(key, value) {
     try {
-        if (key === 'guessRushTheme' || key === 'guessRushPlayerName' || key === 'guessRushWelcomeCompleted') {
+        if (PLAIN_KEYS.has(key)) {
             localStorage.setItem(key, String(value));
         } else {
             // serializeValue preserves Set/Infinity, which plain JSON destroys.
@@ -41,77 +30,61 @@ export function setItem(key, value) {
         }
         return true;
     } catch (e) {
-        if (typeof window !== 'undefined' && window.displayFeedbackMessage) {
-            window.displayFeedbackMessage('Could not save data: storage full or unavailable.', 'error');
-        }
         console.warn('Storage set error:', e);
         return false;
     }
 }
 
-/**
- * Safe localStorage remove.    
- * @param {string} key
- * @returns {boolean}
- */
 export function removeItem(key) {
     try {
         localStorage.removeItem(key);
         return true;
     } catch (e) {
-        if (typeof window !== 'undefined' && window.displayFeedbackMessage) {
-            window.displayFeedbackMessage('Could not remove data from storage.', 'error');
-        }
         console.warn('Storage remove error:', e);
         return false;
     }
 }
 
+// ---------------------------------------------------------------------
+// Daily in-progress persistence (#5/#12): guesses/attempts/hints for a
+// daily game are saved under the UTC day it STARTED, separately from
+// the completed result, so a refresh restores them and a game that
+// crosses midnight still belongs to its start day.
+export function dailyResultKey(dateStr) { return `guessRushDaily_${dateStr}`; }
+export function dailyProgressKey(dateStr) { return `guessRushDailyProgress_${dateStr}`; }
+export function saveDailyProgress(dateStr, progress) {
+    if (!dateStr) return false;
+    return setItem(dailyProgressKey(dateStr), { ...progress, date: dateStr, inProgress: true });
+}
+export function getDailyProgress(dateStr) {
+    const progress = dateStr ? getItem(dailyProgressKey(dateStr)) : null;
+    return progress && progress.inProgress ? progress : null;
+}
+export function clearDailyProgress(dateStr) {
+    if (dateStr) removeItem(dailyProgressKey(dateStr));
+}
+
 /**
- * Save a discovered Easter Egg ID to localStorage
- * @param {string} eggId - Unique ID of the discovered Easter Egg
- * @returns {boolean} - True if successfully saved (or already exists)
+ * Save a discovered Easter Egg ID.
+ * @returns {boolean} true if this is a new discovery
  */
 export function saveDiscovery(eggId) {
     try {
         let discoveries = getItem('guessRush_discoveries') || [];
-        if (!Array.isArray(discoveries)) {
-            // Handle legacy data format
-            discoveries = [];
-        }
-        
-        // Check if already discovered (handle both string and object formats)
-        const alreadyDiscovered = discoveries.some(d => {
-            if (typeof d === 'string') {
-                return d === eggId;
-            }
-            return d.id === eggId;
-        });
-        
-        if (!alreadyDiscovered) {
-            const discoveryData = {
-                id: eggId,
-                discoveredAt: new Date().toISOString()
-            };
-            discoveries.push(discoveryData);
-            setItem('guessRush_discoveries', discoveries);
-            
-            // Check for meta-achievements
-            checkMetaAchievements(discoveries.length);
-            
-            return true; // New discovery
-        }
-        return false; // Already discovered
+        if (!Array.isArray(discoveries)) discoveries = [];
+        const alreadyDiscovered = discoveries.some(d =>
+            typeof d === 'string' ? d === eggId : d.id === eggId);
+        if (alreadyDiscovered) return false;
+        discoveries.push({ id: eggId, discoveredAt: new Date().toISOString() });
+        setItem('guessRush_discoveries', discoveries);
+        checkMetaAchievements(discoveries.length);
+        return true;
     } catch (e) {
         console.warn('Storage saveDiscovery error:', e);
         return false;
     }
 }
 
-/**
- * Get all discovered Easter Egg IDs
- * @returns {Array} Array of discovery objects with id and discoveredAt
- */
 export function getDiscoveries() {
     try {
         const discoveries = getItem('guessRush_discoveries');
@@ -122,40 +95,28 @@ export function getDiscoveries() {
     }
 }
 
-/**
- * Check for meta-achievements based on discovery count
- * @param {number} discoveryCount - Current number of discoveries
- */
+/** Meta-achievements at 1 and at all Easter Eggs discovered (#88 list). */
 function checkMetaAchievements(discoveryCount) {
     try {
-        // Get existing milestones to prevent duplicate triggers
         let milestones = getItem('guessRush_milestones') || {};
-        if (typeof milestones !== 'object' || Array.isArray(milestones)) {
-            milestones = {};
-        }
-        
-        // Check for "The Rabbit Hole" (1 discovery)
+        if (typeof milestones !== 'object' || Array.isArray(milestones)) milestones = {};
+        const notify = (title, message, grand = false) => {
+            if (typeof window !== 'undefined' && window.showMetaAchievement) {
+                window.showMetaAchievement(title, message, grand);
+            }
+        };
         if (discoveryCount === 1 && !milestones.rabbitHole) {
             milestones.rabbitHole = true;
             setItem('guessRush_milestones', milestones);
-            
-            // Trigger meta-achievement notification
-            if (typeof window !== 'undefined' && window.showMetaAchievement) {
-                window.showMetaAchievement('The Rabbit Hole', "You've taken the first step into the unknown.");
-            }
+            notify('The Rabbit Hole', "You've taken the first step into the unknown.");
         }
-        
-        // Check for "The Architect of Secrets" (11 discoveries - all Easter Eggs)
-        if (discoveryCount === 11 && !milestones.architectOfSecrets) {
+        if (discoveryCount === EASTER_EGGS.length && !milestones.architectOfSecrets) {
             milestones.architectOfSecrets = true;
             setItem('guessRush_milestones', milestones);
-            
-            // Trigger grand meta-achievement notification
-            if (typeof window !== 'undefined' && window.showMetaAchievement) {
-                window.showMetaAchievement('The Architect of Secrets', "You have uncovered every hidden truth. You are the master of the game.", true);
-            }
+            notify('The Architect of Secrets',
+                'You have uncovered every hidden truth. You are the master of the game.', true);
         }
     } catch (e) {
         console.warn('Meta-achievement check error:', e);
     }
-} 
+}

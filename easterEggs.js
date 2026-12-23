@@ -1,256 +1,138 @@
-import { getGameState, setGameState, _internalGameState } from './state.js';
+import { setGameState, _internalGameState } from './state.js';
 import { saveDiscovery } from './storage.js';
+import { EASTER_EGGS, EASTER_EGG_BY_ID } from './config.js';
+import { createDefaultEasterEggs } from './logic.js';
 
-
-const EASTER_EGG_IDS = {
-    "Beginner's luck… or are you a genius in disguise? 🎓🕵️": "beginners_luck",
-    "Calculated… maybe. 🤔📐": "calculated",
-    "Stop showing off. We get it. 😎": "stop_showing_off",
-    "You either know what you're doing... or you're way too proud. 😏": "no_hints_master",
-    "Is this… luck or witchcraft? 🔮": "witchcraft",
-    "No logic. No plan. Just vibes. ✨": "just_vibes",
-    "Spray and pray, huh? 💥🎯": "spray_pray",
-    "Testing the boundaries? You'd make a great QA engineer. ⌨️": "qa_engineer",
-    "You're playing emotional hot/cold. 😵‍💫": "emotional_hotcold",
-    "Colder than your ex! 🧊💔": "colder_ex",
-    "Guessing the number of your own guess? That's deep. 🌀": "meta_guess"
-};
+export { EASTER_EGGS };
 
 /**
- * Evaluate easter egg conditions based on player behavior
- * @param {number} currentGuess - The current guess value
- * @param {number} targetNumber - The target number
- * @param {boolean} isWin - Whether this guess won the game
- * @param {number} attemptNumber - The attempt number (1-based)
- * @param {boolean} usedHelp - Whether hints were used in this game
- * @returns {string|null} Easter egg message or null
+ * Evaluate easter egg conditions based on player behavior.
+ * Returns ONE message for the caller to show as a single toast (#14):
+ * no parallel 'newDiscovery' event/notification is fired here.
+ * Only first-time discoveries return a message.
  */
 export function evaluateEasterEggs(currentGuess, targetNumber, isWin, attemptNumber, usedHelp) {
     const state = _internalGameState();
-    const easterEggs = state.easterEggs || {
-        guessTimestamps: [],
-        consecutiveFirstGuessWins: 0,
-        gamesPlayedWithoutHints: 0,
-        lastThreeGuessesDistances: [],
-        recentGuessesWithoutHints: 0,
-        consecutiveFastGuesses: 0,
-        lastFastGuessTime: null,
-        consecutiveBoundaryGuesses: 0,
-        lastBoundaryGuess: null,
-        recentWinGuesses: [],
-        consecutiveFarGuessesWithoutHints: 0,
-        lastTriggeredEgg: null,
-        hasTriggeredMetaGuess: false
-    };
-    
-    // Helper function to check and set triggered egg
-    const checkAndSetTrigger = (message) => {
-        if (message && easterEggs.lastTriggeredEgg === message) {
-            return null; 
-        }
-        easterEggs.lastTriggeredEgg = message;
-        return message;
-    };
-    
+    const eggs = { ...createDefaultEasterEggs(), ...(state.easterEggs || {}) };
+    const span = Math.max(1, state.maxRange - state.minRange + 1);
     const distance = Math.abs(currentGuess - targetNumber);
     const now = Date.now();
-    
-    // Update guess timestamps (keep last 10)
-    easterEggs.guessTimestamps = [...easterEggs.guessTimestamps, now].slice(-10);
-    
-    // Update last three guesses distances
-    easterEggs.lastThreeGuessesDistances = [...easterEggs.lastThreeGuessesDistances, distance].slice(-3);
-    
-    // Collect all potential easter egg messages with priorities
-    // Higher priority = more rare/impressive (will be selected if multiple trigger)
-    const potentialMessages = [];
-    
-    // Priority 10 (highest - most rare): Beginner's luck
-    if (isWin && attemptNumber === 1 && state.stats.gamesPlayed === 0) {
-        easterEggs.consecutiveFirstGuessWins = 1;
-        potentialMessages.push({ message: "Beginner's luck… or are you a genius in disguise? 🎓🕵️", priority: 10 });
-    }
-    
-    // Priority 9: Calculated (2 consecutive first guess wins)
-    if (isWin && attemptNumber === 1 && easterEggs.consecutiveFirstGuessWins >= 2) {
-        easterEggs.consecutiveFirstGuessWins = 0;
-        potentialMessages.push({ message: "Calculated… maybe. 🤔📐", priority: 9 });
-    }
-    
-    // Priority 8: Stop showing off (3 consecutive wins < 3 guesses)
-    if (isWin) {
-        easterEggs.recentWinGuesses = [...easterEggs.recentWinGuesses, attemptNumber].slice(-3);
-        if (easterEggs.recentWinGuesses.length >= 3 &&
-            easterEggs.recentWinGuesses.every(g => g < 3)) {
-            easterEggs.recentWinGuesses = [];
-            potentialMessages.push({ message: "Stop showing off. We get it. 😎", priority: 8 });
-        }
-    }
-    
-    // Priority 7: You either know what you're doing (5 games without hints)
-    if (isWin && !usedHelp) {
-        easterEggs.gamesPlayedWithoutHints++;
-        if (easterEggs.gamesPlayedWithoutHints >= 5) {
-            easterEggs.gamesPlayedWithoutHints = 0;
-            potentialMessages.push({ message: "You either know what you're doing... or you're way too proud. 😏", priority: 7 });
-        }
-    } else if (isWin && usedHelp) {
-        easterEggs.gamesPlayedWithoutHints = 0;
-    }
-    
-    // Priority 6: Is this luck or witchcraft (first guess win)
+
+    eggs.guessTimestamps = [...eggs.guessTimestamps, now].slice(-10);
+    eggs.lastThreeGuessesDistances = [...eggs.lastThreeGuessesDistances, distance].slice(-3);
+
+    const potential = [];
+    const add = (id) => potential.push(EASTER_EGG_BY_ID[id]);
+
+    // First-guess-win streak (#15): increment first, then judge, so
+    // Calculated fires on the 2nd consecutive first-guess win.
     if (isWin && attemptNumber === 1) {
-        easterEggs.consecutiveFirstGuessWins++;
-        if (easterEggs.consecutiveFirstGuessWins === 1 && state.stats.gamesPlayed > 0) {
-            potentialMessages.push({ message: "Is this… luck or witchcraft? 🔮", priority: 6 });
+        eggs.consecutiveFirstGuessWins = (eggs.consecutiveFirstGuessWins || 0) + 1;
+        if (state.stats.gamesPlayed === 0 && eggs.consecutiveFirstGuessWins === 1) {
+            add('beginners_luck');
+        } else if (eggs.consecutiveFirstGuessWins >= 2) {
+            eggs.consecutiveFirstGuessWins = 0;
+            add('calculated');
+        } else {
+            add('witchcraft');
         }
-    } else if (isWin && attemptNumber > 1) {
-        easterEggs.consecutiveFirstGuessWins = 0;
+    } else if ((isWin && attemptNumber > 1) || (!isWin && attemptNumber === 1)) {
+        eggs.consecutiveFirstGuessWins = 0;
     }
-    
-    // Priority 5: No logic. No plan. Just vibes (10 consecutive far guesses)
-    if (!usedHelp) {
-        if (distance > 30) {
-            easterEggs.consecutiveFarGuessesWithoutHints = (easterEggs.consecutiveFarGuessesWithoutHints || 0) + 1;
-            if (easterEggs.consecutiveFarGuessesWithoutHints >= 10) {
-                easterEggs.consecutiveFarGuessesWithoutHints = 0;
-                potentialMessages.push({ message: "No logic. No plan. Just vibes. ✨", priority: 5 });
+
+    if (isWin) {
+        eggs.recentWinGuesses = [...eggs.recentWinGuesses, attemptNumber].slice(-3);
+        if (eggs.recentWinGuesses.length >= 3 &&
+            eggs.recentWinGuesses.every(g => g < 3)) {
+            eggs.recentWinGuesses = [];
+            add('stop_showing_off');
+        }
+        if (!usedHelp) {
+            eggs.gamesPlayedWithoutHints++;
+            if (eggs.gamesPlayedWithoutHints >= 5) {
+                eggs.gamesPlayedWithoutHints = 0;
+                add('no_hints_master');
             }
         } else {
-            easterEggs.consecutiveFarGuessesWithoutHints = 0;
+            eggs.gamesPlayedWithoutHints = 0;
+        }
+    }
+
+    if (!usedHelp && distance > 0.3 * span) {
+        eggs.consecutiveFarGuessesWithoutHints = (eggs.consecutiveFarGuessesWithoutHints || 0) + 1;
+        if (eggs.consecutiveFarGuessesWithoutHints >= 10) {
+            eggs.consecutiveFarGuessesWithoutHints = 0;
+            add('just_vibes');
         }
     } else {
-        easterEggs.consecutiveFarGuessesWithoutHints = 0;
+        eggs.consecutiveFarGuessesWithoutHints = 0;
     }
-    
-    // Priority 4: Spray and pray (10 guesses in 5 seconds)
-    if (easterEggs.guessTimestamps.length >= 10) {
-        const timeSpan = easterEggs.guessTimestamps[easterEggs.guessTimestamps.length - 1] - easterEggs.guessTimestamps[0];
-        if (timeSpan < 5000) {
-            easterEggs.guessTimestamps = [];
-            potentialMessages.push({ message: "Spray and pray, huh? 💥🎯", priority: 4 });
-        }
+
+    if (eggs.guessTimestamps.length >= 10 &&
+        eggs.guessTimestamps.at(-1) - eggs.guessTimestamps[0] < 5000) {
+        eggs.guessTimestamps = [];
+        add('spray_pray');
     }
-    
-    // Priority 3: Testing boundaries (3 consecutive boundary guesses)
+
     if (currentGuess === state.minRange || currentGuess === state.maxRange) {
-        if (easterEggs.lastBoundaryGuess === currentGuess) {
-            easterEggs.consecutiveBoundaryGuesses++;
-        } else {
-            easterEggs.consecutiveBoundaryGuesses = 1;
-        }
-        easterEggs.lastBoundaryGuess = currentGuess;
-        
-        if (easterEggs.consecutiveBoundaryGuesses >= 3) {
-            easterEggs.consecutiveBoundaryGuesses = 0;
-            potentialMessages.push({ message: "Testing the boundaries? You'd make a great QA engineer. ⌨️", priority: 3 });
+        eggs.consecutiveBoundaryGuesses =
+            eggs.lastBoundaryGuess === currentGuess ? eggs.consecutiveBoundaryGuesses + 1 : 1;
+        eggs.lastBoundaryGuess = currentGuess;
+        if (eggs.consecutiveBoundaryGuesses >= 3) {
+            eggs.consecutiveBoundaryGuesses = 0;
+            add('qa_engineer');
         }
     } else {
-        easterEggs.consecutiveBoundaryGuesses = 0;
-        easterEggs.lastBoundaryGuess = null;
+        eggs.consecutiveBoundaryGuesses = 0;
+        eggs.lastBoundaryGuess = null;
     }
-    
-    // Priority 2: Emotional hot/cold pattern
-    if (easterEggs.lastThreeGuessesDistances.length >= 3) {
-        const [first, second, third] = easterEggs.lastThreeGuessesDistances;
-        if (first < 10 && second > 40 && third < 10) {
-            potentialMessages.push({ message: "You're playing emotional hot/cold. 😵‍💫", priority: 2 });
+
+    if (eggs.lastThreeGuessesDistances.length >= 3) {
+        const [first, second, third] = eggs.lastThreeGuessesDistances;
+        if (first < 0.1 * span && second > 0.4 * span && third < 0.1 * span) {
+            add('emotional_hotcold');
+        }
+        if (eggs.lastThreeGuessesDistances.every(d => d > 0.5 * span)) {
+            add('colder_ex');
         }
     }
-    
-    // Priority 1: Colder than your ex
-    if (easterEggs.lastThreeGuessesDistances.length >= 3 &&
-        easterEggs.lastThreeGuessesDistances.every(d => d > 50)) {
-        potentialMessages.push({ message: "Colder than your ex! 🧊💔", priority: 1 });
+
+    if (currentGuess === attemptNumber && !eggs.hasTriggeredMetaGuess) {
+        eggs.hasTriggeredMetaGuess = true;
+        add('meta_guess');
     }
-    
-    // Priority 0 (lowest but still special): Meta guess (only once per game)
-    if (currentGuess === attemptNumber && !easterEggs.hasTriggeredMetaGuess) {
-        easterEggs.hasTriggeredMetaGuess = true;
-        potentialMessages.push({ message: "Guessing the number of your own guess? That's deep. 🌀", priority: 0 });
-    }
-    
-    // Select the highest priority message (most rare)
-    if (potentialMessages.length > 0) {
-        const selected = potentialMessages.reduce((best, current) => 
-            current.priority > best.priority ? current : best
-        );
-        
-        const finalMessage = checkAndSetTrigger(selected.message);
-        if (finalMessage) {
-            // Save discovery if this is a new Easter Egg
-            const eggId = EASTER_EGG_IDS[finalMessage];
-            if (eggId) {
-                const isNewDiscovery = saveDiscovery(eggId);
-                if (isNewDiscovery) {
-                    // Trigger new discovery event for UI
-                    window.dispatchEvent(new CustomEvent('newDiscovery', { 
-                        detail: { id: eggId, message: finalMessage } 
-                    }));
-                } else {
-                    // Already discovered, do not show popup again
-                    setGameState(state => ({ ...state, easterEggs: easterEggs }));
-                    return null;
-                }
-            }
-            setGameState(state => ({ ...state, easterEggs: easterEggs }));
-            return finalMessage;
+
+    let message = null;
+    if (potential.length > 0) {
+        const selected = potential.reduce((best, egg) =>
+            egg.priority > best.priority ? egg : best);
+        if (eggs.lastTriggeredEgg !== selected.message) {
+            eggs.lastTriggeredEgg = selected.message;
+            // Single notification (#14): the returned message is the
+            // only toast; discovery is recorded silently here.
+            if (saveDiscovery(selected.id)) message = selected.message;
         }
     }
-    
-    // Reset consecutive first guess wins on non-first-guess attempts (if not win)
-    if (!isWin && attemptNumber > 1) {
-        easterEggs.consecutiveFirstGuessWins = 0;
-    }
-    
-    // Save updated easter egg state (only if no message was returned)
+
+    setGameState(s => ({ ...s, easterEggs: eggs }));
+    return message;
+}
+
+/** Reset per-game tracking; cross-game counters survive. */
+export function resetEasterEggTracking() {
     setGameState(state => ({
         ...state,
-        easterEggs: easterEggs
-    }));
-    
-    return null;
-}
-
-/**
- * Reset easter egg tracking when starting a new game
- * Only resets per-game tracking, keeps cross-game counters
- */
-export function resetEasterEggTracking() {
-    setGameState(state => {
-        const currentEasterEggs = state.easterEggs || {
-            guessTimestamps: [],
-            consecutiveFirstGuessWins: 0,
-            gamesPlayedWithoutHints: 0,
+        easterEggs: {
+            ...createDefaultEasterEggs(),
+            ...(state.easterEggs || {}),
             lastThreeGuessesDistances: [],
-            recentGuessesWithoutHints: 0,
-            consecutiveFastGuesses: 0,
-            lastFastGuessTime: null,
             consecutiveBoundaryGuesses: 0,
             lastBoundaryGuess: null,
-            recentWinGuesses: [],
             consecutiveFarGuessesWithoutHints: 0,
-            lastTriggeredEgg: null,
-            hasTriggeredMetaGuess: false
-        };
-        return {
-            ...state,
-            easterEggs: {
-                ...currentEasterEggs,
-                // Reset per-game tracking
-                lastThreeGuessesDistances: [],
-                recentGuessesWithoutHints: 0,
-                consecutiveFastGuesses: 0,
-                lastFastGuessTime: null,
-                consecutiveBoundaryGuesses: 0,
-                lastBoundaryGuess: null,
-                consecutiveFarGuessesWithoutHints: 0,
-                hasTriggeredMetaGuess: false,
-                lastTriggeredEgg: null
-                // Keep cross-game tracking: guessTimestamps, consecutiveFirstGuessWins, 
-                // gamesPlayedWithoutHints, recentWinGuesses
-            }
-        };
-    });
+            hasTriggeredMetaGuess: false,
+            lastTriggeredEgg: null
+            // Kept: guessTimestamps, consecutiveFirstGuessWins,
+            // gamesPlayedWithoutHints, recentWinGuesses
+        }
+    }));
 }
-

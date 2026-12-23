@@ -1,3 +1,5 @@
+import { serializeValue, deserializeValue } from './logic.js';
+
 /**
  * Safe localStorage get
  * @param {string} key
@@ -12,7 +14,8 @@ export function getItem(key) {
             }
             return value;
         }
-        return JSON.parse(localStorage.getItem(key));
+        const raw = localStorage.getItem(key);
+        return raw === null ? null : deserializeValue(JSON.parse(raw));
     } catch (e) {
         if (typeof window !== 'undefined' && window.displayFeedbackMessage) {
             window.displayFeedbackMessage('Could not load data from storage.', 'error');
@@ -33,7 +36,8 @@ export function setItem(key, value) {
         if (key === 'guessRushTheme' || key === 'guessRushPlayerName' || key === 'guessRushWelcomeCompleted') {
             localStorage.setItem(key, String(value));
         } else {
-            localStorage.setItem(key, JSON.stringify(value));
+            // serializeValue preserves Set/Infinity, which plain JSON destroys.
+            localStorage.setItem(key, JSON.stringify(serializeValue(value)));
         }
         return true;
     } catch (e) {

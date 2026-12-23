@@ -1,103 +1,129 @@
 import { getGameState, setGameState, _internalGameState, getCurrentNumber } from './state.js';
-import { unlockAchievement, tieredAchievements } from './achievements.js';
+import { unlockAchievement } from './achievements.js';
 import { getItem, setItem } from './storage.js';
-import { CHAOS_INTERVAL_MS, BLITZ_TIME_SEC } from './config.js';
-import { updateDifficultySettings } from './difficulty.js';
-import { 
-    updatePersonalBests, 
-    updateAdvancedStats, 
-    updateRanking, 
-    calculateExperience, 
-    calculateEfficiency 
+import { CHAOS_INTERVAL_MS, BLITZ_TIME_SEC, DEFAULT_RANGES } from './config.js';
+import {
+    parseGuessInput, isGameOver, calculateScore as calculateScorePure,
+    isPerfectGame as isPerfectGamePure, dailyDateString, dailyNumberForDate,
+    evaluateAchievementTier, DAILY_MIN, DAILY_MAX, DAILY_ATTEMPTS
+} from './logic.js';
+import {
+    updatePersonalBests,
+    updateAdvancedStats,
+    updateRanking,
+    calculateExperience,
+    calculateEfficiency
 } from './statsManager.js';
 import { evaluateEasterEggs, resetEasterEggTracking } from './easterEggs.js';
 
+export const calculateScore = calculateScorePure;
+export const isPerfectGame = isPerfectGamePure;
+
+const TIMER_FIELDS = [
+    'chaosInterval', 'chaosCountdownInterval', 'chaosTimeout',
+    'blitzInterval', 'blitzTimeout', 'botInterval', 'botTimeout'
+];
+
+/** Stop every game timer (chaos / double chaos / blitz / bot). */
+export function stopAllTimers() {
+    const state = _internalGameState();
+    for (const field of TIMER_FIELDS) {
+        if (state[field] !== null && state[field] !== undefined) {
+            clearInterval(state[field]);
+            clearTimeout(state[field]);
+        }
+    }
+    setGameState(s => ({
+        ...s,
+        chaosInterval: null, chaosCountdownInterval: null, chaosTimeout: null,
+        blitzInterval: null, blitzTimeout: null, botInterval: null, botTimeout: null,
+        chaosStarted: false, blitzStarted: false
+    }));
+}
+
+/** Mark the game finished and stop all timers. Idempotent. */
+function endGame() {
+    stopAllTimers();
+    setGameState(s => ({ ...s, gameOver: true, botTurn: false }));
+}
+
+function unlockTierIfQualified(name, context) {
+    const tier = evaluateAchievementTier(name, context);
+    if (tier) unlockAchievement(_internalGameState(), name, tier);
+    return tier;
+}
+
 /**
  * Handle a player guess, including validation, feedback, and state updates.
+ * Validation happens before any timer starts, and guesses after the game
+ * has ended are rejected so score/stats cannot be farmed.
  * @returns {object} Result object with type/message and additional info.
  */
 export function handleGuess() {
     const state = getGameState();
-    const guessHistory = state.guessHistory || [];
-    if (state.gameMode !== 'practice' && state.attemptsLeft <= 0) {
-        return { type: 'ui-error', message: 'Please wait for the new round to start...' };
+    if (isGameOver(state)) {
+        return { type: 'game_over', message: 'This game is over. Start a new game to play again.' };
     }
-    
     if (state.isTransitioning) {
         return { type: 'ui-error', message: 'Please wait for the new round to start...' };
     }
-    
+    if (state.gameMode !== 'practice' && state.gameMode !== 'breakthebot' &&
+        Number.isFinite(state.attemptsLeft) && state.attemptsLeft <= 0) {
+        return { type: 'ui-error', message: 'Please wait for the new round to start...' };
+    }
     if ((state.gameMode === 'bot' || state.gameMode === 'breakthebot') && state.botTurn) {
-        return { type: 'error', message: "Wait for your turn!" };
+        return { type: 'error', message: 'Wait for your turn!' };
     }
-    if (state.gameMode === 'doublechaos' && !state.chaosStarted) {
-        setGameState(state => ({ ...state, chaosStarted: true }));
-        startDoubleChaosTimer();
-    }
-    if (state.gameMode === 'blitz' && !state.blitzStarted) {
-        setGameState(state => ({ ...state, blitzStarted: true }));
-        startBlitzTimer();
-    }
-    if (state.gameMode === 'chaos' && !state.chaosStarted) {
-        setGameState(state => ({ ...state, chaosStarted: true }));
-        startChaosTimer();
-    }
-    const guess = parseInt(document.getElementById('guessInput').value);
-    if (isNaN(guess) || guess === null || guess === undefined) {
+
+    const input = document.getElementById('guessInput');
+    const parsed = parseGuessInput(input ? input.value : '', state.minRange, state.maxRange);
+    if (!parsed.ok) {
+        if (parsed.reason === 'out-of-range') {
+            return { type: 'error', message: `Please enter a valid number between ${state.minRange} and ${state.maxRange}.` };
+        }
         return { type: 'error', message: 'Please enter a valid number.' };
     }
-    if (guess < state.minRange || guess > state.maxRange) {
-        return { type: 'error', message: `Please enter a valid number between ${state.minRange} and ${state.maxRange}.` };
+    const guess = parsed.value;
+
+    // First valid guess: start the clock and any mode timer.
+    if (!state.startTime) {
+        setGameState(s => ({ ...s, startTime: Date.now() }));
     }
+    if (state.gameMode === 'blitz' && !state.blitzStarted) startBlitzTimer();
+    if (state.gameMode === 'chaos' && !state.chaosStarted) startChaosTimer();
+    if (state.gameMode === 'doublechaos' && !state.chaosStarted) startDoubleChaosTimer();
+
     const number = getCurrentNumber();
-    
-    // Calculate attempt number before decrement
-    const attemptNumber = state.maxAttempts - state.attemptsLeft + 1;
+    const guessHistory = state.guessHistory || [];
+    const attemptNumber = guessHistory.length + 1;
     const min = state.minRange;
     const max = state.maxRange;
     const range = max - min;
-    if (state.gameMode !== 'practice') {
-        setGameState(state => ({
-            ...state,
-            attemptsLeft: state.gameMode === 'breakthebot' ? state.attemptsLeft : state.attemptsLeft - 1,
-            stats: {
-                ...state.stats,
-                totalAttempts: state.stats.totalAttempts + 1
-            }
+
+    if (state.gameMode !== 'practice' && state.gameMode !== 'breakthebot') {
+        setGameState(s => ({
+            ...s,
+            attemptsLeft: s.attemptsLeft - 1,
+            stats: { ...s.stats, totalAttempts: s.stats.totalAttempts + 1 }
         }));
     } else {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                totalAttempts: state.stats.totalAttempts + 1
-            }
+        setGameState(s => ({
+            ...s,
+            stats: { ...s.stats, totalAttempts: s.stats.totalAttempts + 1 }
         }));
     }
-    
-    // Evaluate easter eggs before processing the guess result
+
     const isWin = guess === number;
     const easterEggMessage = evaluateEasterEggs(guess, number, isWin, attemptNumber, state.usedHelp);
     if (easterEggMessage) {
-        // Import showEasterEgg dynamically to avoid circular dependencies
-        import('./ui.js').then(mod => {
-            mod.showEasterEgg(easterEggMessage);
-        });
+        import('./ui.js').then(mod => mod.showEasterEgg(easterEggMessage));
     }
-    
+
     let guessType = '';
     let feedback = '';
     let hot = false, cold = false;
-    if (guess === number) {
+    if (isWin) {
         guessType = 'correct';
-        if (state.gameMode === 'bot') {
-            setGameState(state => ({ ...state, botTurn: false }));
-        }
-        if (state.gameMode === 'streak') {
-            return handleStreakWin();
-        } else {
-            return handleWin();
-        }
     } else {
         const diff = Math.abs(guess - number);
         let direction = '';
@@ -116,369 +142,259 @@ export function handleGuess() {
                 feedback = direction ? `Try ${direction}!` : 'Try again!';
                 guessType = 'neutral';
             }
+        } else if (diff <= 5) {
+            feedback = direction ? `Hot! Try ${direction}!` : 'Hot!';
+            hot = true;
+            guessType = 'hot';
+        } else if (diff >= Math.floor(range * 0.3)) {
+            feedback = direction ? `Cold! Try ${direction}!` : 'Cold!';
+            cold = true;
+            guessType = 'cold';
+        } else if (state.gameMode === 'math') {
+            const mathHint = getMathHint(number);
+            feedback = direction ? `${mathHint}. Try ${direction}!` : mathHint;
+            guessType = 'neutral';
         } else {
-            if (diff <= 5) {
-                feedback = direction ? `Hot! Try ${direction}!` : 'Hot!';
-                hot = true;
-                guessType = 'hot';
-            } else if (diff >= Math.floor(range * 0.3)) {
-                feedback = direction ? `Cold! Try ${direction}!` : 'Cold!';
-                cold = true;
-                guessType = 'cold';
-            } else if (diff > 10 && diff <= 25) {
-                feedback = direction ? `Try ${direction}!` : 'Try again!';
-                guessType = 'neutral';
-            } else if (state.gameMode === 'math') {
-                const mathHint = getMathHint(number);
-                feedback = direction ? `${mathHint}. Try ${direction}!` : mathHint;
-                guessType = 'neutral';
-            } else {
-                feedback = direction ? `Try ${direction}!` : 'Try again!';
-                guessType = 'neutral';
-            }
-        }
-        const newState = getGameState();
-        if (newState.gameMode === 'streak' && newState.attemptsLeft === 0) {
-            return handleStreakLoss();
-        } else if (newState.gameMode !== 'practice' && newState.attemptsLeft === 0 && newState.gameMode !== 'doublechaos') {
-            if (newState.gameMode === 'sudden') {
-                setTimeout(() => {
-                    startNewGame();
-                }, 1500); 
-            }
-            return handleLoss();
-        }
-        if (newState.gameMode === 'bot' || newState.gameMode === 'breakthebot') {
-            setGameState(state => ({ ...state, botTurn: true }));
-            setTimeout(() => {
-                if (newState.gameMode === 'breakthebot') {
-                    breakTheBotTakeTurn();
-                } else {
-                    botTakeTurn();
-                }
-            }, 800);
+            feedback = direction ? `Try ${direction}!` : 'Try again!';
+            guessType = 'neutral';
         }
     }
-    const newGuessHistory = [...guessHistory, { value: guess, type: guessType }];
-    setGameState(s => ({ ...s, guessHistory: newGuessHistory }));
-    const realState = _internalGameState();
-    if (guess === number) {
-        const numGuesses = (realState.guessHistory ? realState.guessHistory.length : 0) + 1;
-        if (numGuesses === state.maxAttempts) {
-            unlockAchievement(realState, 'Never Give Up', 'bronze');
-        }
-        if (newGuessHistory.length >= 4) {
-            const last3 = newGuessHistory.slice(-4, -1);
-            if (last3.every(g => g.type === 'cold')) {
-                unlockAchievement(realState, 'Comeback King', 'bronze');
-            }
-        }
+
+    // Every valid guess (including the winning/losing one) enters history.
+    setGameState(s => ({ ...s, guessHistory: [...guessHistory, { value: guess, type: guessType }] }));
+
+    if (isWin) {
+        if (state.gameMode === 'streak') return handleStreakWin();
+        return handleWin();
+    }
+
+    const newState = getGameState();
+    if (newState.gameMode === 'streak' && newState.attemptsLeft === 0) {
+        return handleStreakLoss();
+    }
+    if (newState.gameMode !== 'practice' && newState.gameMode !== 'breakthebot' &&
+        Number.isFinite(newState.attemptsLeft) && newState.attemptsLeft <= 0) {
+        return handleLoss();
+    }
+    if (newState.gameMode === 'bot' || newState.gameMode === 'breakthebot') {
+        setGameState(s => ({ ...s, botTurn: true }));
     }
     return { type: 'hint', message: feedback, hot, cold, guessType };
 }
 
 export function handleWin() {
     const state = getGameState();
-    if (state.gameMode === 'practice') {
-        const realState = _internalGameState();
-        const numGuesses = (realState.guessHistory ? realState.guessHistory.length : 0) + 1;
-        const winTime = realState.startTime ? Math.round((Date.now() - realState.startTime) / 1000) : 0;
-        return {
-            type: 'success',
-            message: `Congratulations! You guessed the number!`,
-            numGuesses,
-            winTime,
-            mode: realState.gameMode,
-            score: 0
-        };
+    if (isGameOver(state)) {
+        return { type: 'game_over', message: 'This game is over. Start a new game to play again.' };
     }
     const realState = _internalGameState();
-    setGameState(state => ({
-        ...state,
+    const numGuesses = (realState.guessHistory || []).length || 1;
+    const winTime = realState.startTime ? Math.round((Date.now() - realState.startTime) / 1000) : 0;
+    const usedHelp = realState.usedHelp;
+    const hintsUsed = realState.hintsUsed || 0;
+    const mode = realState.gameMode;
+    // Daily ignores difficulty everywhere, including scoring.
+    const difficulty = mode === 'daily' ? 'easy' : realState.difficulty;
+    endGame();
+
+    if (mode === 'practice') {
+        return {
+            type: 'success',
+            message: 'Congratulations! You guessed the number!',
+            numGuesses, winTime, mode, score: 0
+        };
+    }
+
+    setGameState(s => ({
+        ...s,
         stats: {
-            ...state.stats,
-            gamesPlayed: state.stats.gamesPlayed + 1,
-            gamesWon: state.stats.gamesWon + 1
+            ...s.stats,
+            gamesPlayed: s.stats.gamesPlayed + 1,
+            gamesWon: s.stats.gamesWon + 1
         }
     }));
 
-    if (state.gameMode === 'blitz') {
-        if (state.blitzInterval) clearInterval(state.blitzInterval);
-        if (state.blitzTimeout) clearTimeout(state.blitzTimeout);
-        const chaosTimer = document.getElementById('chaosTimer');
-        if (chaosTimer) chaosTimer.classList.add('hidden');
-    }
-
-    if (state.gameMode === 'bot' || state.gameMode === 'breakthebot') {
-        if (state.difficulty === 'easy') unlockAchievement(realState, 'Bot Buster (Easy)', 'bronze');
-        if (state.difficulty === 'medium') unlockAchievement(realState, 'Bot Buster (Medium)', 'silver');
-        if (state.difficulty === 'hard') unlockAchievement(realState, 'Bot Buster (Hard)', 'gold');
-        if (state.difficulty === 'chaos') unlockAchievement(realState, 'Bot Buster (Chaos)', 'platinum');
-    }
-
-    if (state.gameMode === 'doublechaos') {
-        if (state.difficulty === 'easy') unlockAchievement(realState, 'Into the Storm', 'bronze');
-        if (state.difficulty === 'medium') unlockAchievement(realState, 'Chaos Handler', 'silver');
-        if (state.difficulty === 'hard') unlockAchievement(realState, 'Master of Mayhem', 'gold');
-        if (state.difficulty === 'chaos') unlockAchievement(realState, 'Lord of the Double Chaos', 'platinum');
-    }
-
-    const numGuesses = (realState.guessHistory ? realState.guessHistory.length : 0) + 1;
-    const winTime = realState.startTime ? Math.round((Date.now() - realState.startTime) / 1000) : 0;
-    const usedHelp = realState.usedHelp;
     updatePerfectGamesCounter(numGuesses, winTime, usedHelp);
-    const mode = realState.gameMode;
-    const range = realState.maxRange - realState.minRange;
-    const difficulty = realState.difficulty;
+    const rangeSize = realState.maxRange - realState.minRange + 1;
     const score = calculateScore({ numGuesses, winTime, usedHelp, difficulty });
-
     const efficiency = calculateEfficiency(numGuesses, realState.maxAttempts, winTime, difficulty);
-    
     updatePersonalBests(mode, score, winTime, efficiency);
-    
     updateAdvancedStats(mode, difficulty, true, winTime, numGuesses, score);
-    
-    const experienceEarned = calculateExperience(true, score, difficulty, numGuesses, winTime);
-    updateRanking(experienceEarned);
+    updateRanking(calculateExperience(true, score, difficulty, numGuesses, winTime));
 
-    if (state.gameMode === 'blitz') {
-        if (winTime < 60) unlockAchievement(realState, 'Blitz Champion', 'bronze');
-        if (winTime < 20) unlockAchievement(realState, 'Blitz Champion', 'silver');
-        if (winTime < 10) unlockAchievement(realState, 'Blitz Champion', 'gold');
-        if (numGuesses === 1 && winTime < 60) unlockAchievement(realState, 'Blitz Champion', 'platinum');
-    }
-
-    setGameState(state => {
-        const prevBest = state.stats.bestScore;
-        const prevBestMode = state.stats.bestByMode[mode];
-        const prevAvg = state.stats.avgWinTime || 0;
-        const gamesWon = state.stats.gamesWon + 1;
-        const prevModesWon = state.stats.modesWon || {};
-        const modeWins = (prevModesWon[mode] || 0) + 1;
+    setGameState(s => {
+        const prevBest = s.stats.bestScore;
+        const prevBestMode = (s.stats.bestByMode || {})[mode];
+        const prevAvg = s.stats.avgWinTime || 0;
+        const gamesWon = s.stats.gamesWon;
+        const prevModesWon = s.stats.modesWon || {};
         return {
-            ...state,
+            ...s,
             stats: {
-                ...state.stats,
-                bestScore: Math.max(prevBest === Infinity ? 0 : prevBest, score),
+                ...s.stats,
+                bestScore: Math.max(prevBest === Infinity || prevBest == null ? 0 : prevBest, score),
                 bestByMode: {
-                    ...state.stats.bestByMode,
-                    [mode]: Math.max(prevBestMode === Infinity ? 0 : prevBestMode, score)
+                    ...s.stats.bestByMode,
+                    [mode]: Math.max(prevBestMode === Infinity || prevBestMode == null ? 0 : prevBestMode, score)
                 },
-                totalScore: (state.stats.totalScore || 0) + score,
-                avgWinTime: ((prevAvg * (gamesWon - 1)) + winTime) / gamesWon,
-                modesWon: {
-                    ...prevModesWon,
-                    [mode]: modeWins
-                }
+                totalScore: (s.stats.totalScore || 0) + score,
+                avgWinTime: gamesWon > 0 ? ((prevAvg * (gamesWon - 1)) + winTime) / gamesWon : winTime,
+                modesWon: { ...prevModesWon, [mode]: (prevModesWon[mode] || 0) + 1 }
             }
         };
     });
 
-    // Unlock Total Wins achievement tiers
-    const totalWins = _internalGameState().stats.gamesWon;
-    if (totalWins >= 50) unlockAchievement(realState, 'Total Wins', 'platinum');
-    else if (totalWins >= 25) unlockAchievement(realState, 'Total Wins', 'gold');
-    else if (totalWins >= 10) unlockAchievement(realState, 'Total Wins', 'silver');
-    else if (totalWins >= 1) unlockAchievement(realState, 'Total Wins', 'bronze');
+    if (mode === 'daily') updateDailyStats(true);
 
-    if (!realState.achievements.has('First Win')) {
-        unlockAchievement(realState, 'First Win', 'bronze');
-    }
-    // Lightning Fast
-    if (numGuesses < 6) unlockAchievement(realState, 'Lightning Fast', 'bronze');
-    if (numGuesses < 4) unlockAchievement(realState, 'Lightning Fast', 'silver');
-    if (numGuesses === 1) unlockAchievement(realState, 'Lightning Fast', 'gold');
-    // Persistent
-    if (numGuesses === realState.maxAttempts) unlockAchievement(realState, 'Persistent', 'bronze');
-    if (numGuesses >= Math.floor(0.9 * realState.maxAttempts)) unlockAchievement(realState, 'Persistent', 'silver');
-    if (numGuesses === realState.maxAttempts - 1) unlockAchievement(realState, 'Persistent', 'gold');
-    if (numGuesses === realState.maxAttempts && !usedHelp) unlockAchievement(realState, 'Persistent', 'platinum');
-    // Help Seeker
-    if (usedHelp) unlockAchievement(realState, 'Help Seeker', 'bronze');
-    // Range Master
-    if (range >= 250) unlockAchievement(realState, 'Range Master', 'bronze');
-    if (range >= 500) unlockAchievement(realState, 'Range Master', 'silver');
-    if (range >= 1000) unlockAchievement(realState, 'Range Master', 'gold');
-    if (range >= 2000) unlockAchievement(realState, 'Range Master', 'platinum');
-    // Speed Demon
-    if (winTime !== null && winTime < 30) unlockAchievement(realState, 'Speed Demon', 'bronze');
-    if (winTime !== null && winTime < 20) unlockAchievement(realState, 'Speed Demon', 'silver');
-    if (winTime !== null && winTime < 10) unlockAchievement(realState, 'Speed Demon', 'gold');
-    
-    // Perfect Game achievements
-    const perfectGames = realState.stats.perfectGames || 0;
-    if (isPerfectGame(numGuesses, winTime, usedHelp)) {
-        if (perfectGames >= 1) unlockAchievement(realState, 'Perfect Game', 'bronze');
-        if (perfectGames >= 3) unlockAchievement(realState, 'Perfect Game', 'silver');
-        if (perfectGames >= 5) unlockAchievement(realState, 'Perfect Game', 'gold');
-        if (perfectGames >= 10) unlockAchievement(realState, 'Perfect Game', 'platinum');
-    }
-    
-    updateDailyStats(true);
+    const after = _internalGameState();
+    let coldStreak = 0;
+    const history = after.guessHistory || [];
+    for (let i = history.length - 2; i >= 0 && history[i].type === 'cold'; i--) coldStreak++;
 
-    if (realState.gameMode === 'daily') {
-        const result = {
-            win: true,
-            attempts: numGuesses,
-            number: getCurrentNumber(),
-            time: winTime
+    const context = {
+        mode, difficulty: realState.difficulty, numGuesses,
+        maxAttempts: realState.maxAttempts, usedHelp, hintsUsed, score, winTime,
+        range: rangeSize, streak: after.streakCurrent || 0,
+        gamesWon: after.stats.gamesWon, perfectGames: after.stats.perfectGames || 0,
+        daysWon: after.stats.dailyStats ? after.stats.dailyStats.daysWon : 0,
+        dailyStreak: after.stats.dailyStats ? after.stats.dailyStats.currentStreak : 0,
+        mathWins: (after.stats.modesWon || {}).math || 0,
+        coldStreak,
+        modesWonCount: Object.keys(after.stats.modesWon || {}).length
+    };
+
+    for (const name of [
+        'First Win', 'Total Wins', 'Lightning Fast', 'Lucky Guess', 'Persistent',
+        'Never Give Up', 'Help Seeker', 'Perfect Score', 'Range Master',
+        'Speed Demon', 'Perfect Game', 'Comeback King', 'All Rounder'
+    ]) {
+        unlockTierIfQualified(name, context);
+    }
+    if (mode === 'bot' || mode === 'breakthebot') {
+        const byDifficulty = {
+            easy: 'Bot Buster (Easy)', medium: 'Bot Buster (Medium)',
+            hard: 'Bot Buster (Hard)', chaos: 'Bot Buster (Chaos)'
         };
-        saveDailyResult(result);
-        return { type: 'daily_already_played', result };
+        unlockTierIfQualified(byDifficulty[realState.difficulty], context);
+        if (mode === 'breakthebot') unlockTierIfQualified('Break the Bot', context);
+    }
+    if (mode === 'doublechaos') {
+        unlockTierIfQualified('Double Chaos', context);
+        const byDifficulty = {
+            easy: 'Into the Storm', medium: 'Chaos Handler',
+            hard: 'Master of Mayhem', chaos: 'Lord of the Double Chaos'
+        };
+        unlockTierIfQualified(byDifficulty[realState.difficulty], context);
+    }
+    if (mode === 'math') unlockTierIfQualified('Math Whiz', context);
+    if (mode === 'daily') unlockTierIfQualified('Daily Champion', context);
+    if (mode === 'chaos') unlockTierIfQualified('Chaos Master', context);
+    if (mode === 'blitz') unlockTierIfQualified('Blitz Champion', context);
+    if (mode === 'sudden') unlockTierIfQualified('Sudden Death', context);
+    if (mode === 'reverse') unlockTierIfQualified('Reverse Master', context);
+
+    if (mode === 'daily') {
+        saveDailyResult({ win: true, attempts: numGuesses, number: getCurrentNumber(), time: winTime });
     }
 
     return {
         type: 'success',
         message: `Congratulations! You guessed the number!<br><b>Score: ${score}</b>`,
-        numGuesses,
-        winTime,
-        mode: realState.gameMode,
-        score
+        numGuesses, winTime, mode, score
     };
 }
 
 export function handleLoss() {
     const state = getGameState();
-    const realState = _internalGameState();
-    
-    if (state.gameMode === 'blitz') {
-        if (state.blitzInterval) clearInterval(state.blitzInterval);
-        if (state.blitzTimeout) clearTimeout(state.blitzTimeout);
-        const chaosTimer = document.getElementById('chaosTimer');
-        if (chaosTimer) chaosTimer.classList.add('hidden');
+    if (isGameOver(state)) {
+        return { type: 'game_over', message: 'This game is over. Start a new game to play again.' };
     }
-    
+    const realState = _internalGameState();
     const lossTime = realState.startTime ? Math.round((Date.now() - realState.startTime) / 1000) : 0;
-    const numGuesses = realState.maxAttempts - realState.attemptsLeft;
+    const numGuesses = (realState.guessHistory || []).length;
     const mode = realState.gameMode;
-    const difficulty = realState.difficulty;
-    const score = 0; 
-    
-    setGameState(state => ({
-        ...state,
-        stats: {
-            ...state.stats,
-            gamesPlayed: state.stats.gamesPlayed + 1
-        }
-    }));
-    
-    updateAdvancedStats(mode, difficulty, false, lossTime, numGuesses, score);
-    
-    const experienceEarned = calculateExperience(false, score, difficulty, numGuesses, lossTime);
-    updateRanking(experienceEarned);
-    
-    updateDailyStats(false);
+    const difficulty = mode === 'daily' ? 'easy' : realState.difficulty;
+    endGame();
 
-    if (state.gameMode === 'daily') {
-        const result = {
-            win: false,
-            attempts: state.maxAttempts,
-            number: getCurrentNumber(),
-            time: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : null
-        };
-        saveDailyResult(result);
-        return { type: 'daily_already_played', result };
+    setGameState(s => ({
+        ...s,
+        stats: { ...s.stats, gamesPlayed: s.stats.gamesPlayed + 1 }
+    }));
+    updateAdvancedStats(mode, difficulty, false, lossTime, numGuesses, 0);
+    updateRanking(calculateExperience(false, 0, difficulty, numGuesses, lossTime));
+
+    if (mode === 'daily') {
+        updateDailyStats(false);
+        saveDailyResult({
+            win: false, attempts: numGuesses, number: getCurrentNumber(), time: lossTime
+        });
     }
 
     return {
         type: 'error',
         message: `Game Over! The number was ${getCurrentNumber()}`,
-        numGuesses: getGameState().guessHistory.length,
-        mode: state.gameMode,
-        time: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : null
+        numGuesses,
+        mode,
+        time: lossTime
     };
 }
 
 export function handleStreakWin() {
-    let state = getGameState();
-
-    if (!state.stats.streak) {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                streak: { current: 0, max: 0, gamesPlayed: 0, gamesWon: 0, bestStreak: 0 }
-            }
-        }));
-        state = getGameState();
+    const state = getGameState();
+    if (isGameOver(state)) {
+        return { type: 'game_over', message: 'This game is over. Start a new game to play again.' };
     }
-    
-    setGameState(state => ({
-        ...state,
-        streakCurrent: state.streakCurrent + 1,
+    const streak = (state.streakCurrent || 0) + 1;
+    setGameState(s => ({
+        ...s,
+        streakCurrent: streak,
         stats: {
-            ...state.stats,
+            ...s.stats,
             streak: {
-                ...state.stats.streak,
-                gamesPlayed: state.stats.streak.gamesPlayed + 1
+                ...(s.stats.streak || { current: 0, max: 0, gamesPlayed: 0, gamesWon: 0, bestStreak: 0 }),
+                gamesPlayed: ((s.stats.streak || {}).gamesPlayed || 0) + 1,
+                bestStreak: Math.max(((s.stats.streak || {}).bestStreak || 0), streak)
             }
         }
     }));
-    
-    const streak = getGameState().streakCurrent;
-    const tiers = tieredAchievements['Streak Master'];
-    let newTier = null;
-    for (let i = tiers.length - 1; i >= 0; i--) {
-        if (tiers[i].condition(streak)) {
-            newTier = tiers[i].tier;
-            break;
-        }
-    }
-    const internalState = _internalGameState();
-    const currentTiers = internalState.achievementsTiers['Streak Master'] || [];
-    const tierNames = ['bronze', 'silver', 'gold', 'platinum'];
-    const currentTierIndex = currentTiers.length > 0 ? tierNames.indexOf(currentTiers[0]) : -1;
-    const newTierIndex = newTier ? tierNames.indexOf(newTier) : -1;
-    if (newTier && newTierIndex > currentTierIndex) {
-        unlockAchievement(internalState, 'Streak Master', newTier);
-    }
-    
-    const newState = getGameState();
-    if (newState.streakCurrent > newState.stats.streak.bestStreak) {
-        setGameState(state => ({
-            ...state,
+    unlockTierIfQualified('Streak Master', { streak });
+
+    if (streak >= 12) {
+        endGame();
+        setGameState(s => ({
+            ...s,
             stats: {
-                ...state.stats,
+                ...s.stats,
+                gamesPlayed: s.stats.gamesPlayed + 1,
+                gamesWon: s.stats.gamesWon + 1,
                 streak: {
-                    ...state.stats.streak,
-                    bestStreak: newState.streakCurrent
-                }
-            }
-        }));
-    }
-    
-    if (newState.streakCurrent === 12) {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                streak: {
-                    ...state.stats.streak,
-                    gamesWon: state.stats.streak.gamesWon + 1
+                    ...s.stats.streak,
+                    gamesWon: (s.stats.streak.gamesWon || 0) + 1
                 },
-                gamesPlayed: state.stats.gamesPlayed + 1
+                modesWon: { ...(s.stats.modesWon || {}), streak: ((s.stats.modesWon || {}).streak || 0) + 1 }
             }
         }));
-        
-        unlockAchievement(newState, 'Perfect Streak', 'bronze');
-        
+        unlockTierIfQualified('Perfect Streak', { streak });
         return {
             type: 'success',
             message: 'Amazing! You completed the Streak Mode! 🏆',
-            completed: true
+            completed: true,
+            numGuesses: (state.guessHistory || []).length,
+            winTime: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : 0,
+            mode: 'streak',
+            score: 0
         };
     }
-    
-    setGameState(state => ({
-        ...state,
-        streakMaxRange: state.streakMaxRange + 50,
-        maxRange: state.streakMaxRange + 50,
-        maxAttempts: state.maxAttempts - 1,
-        attemptsLeft: state.maxAttempts - 1
+
+    setGameState(s => ({
+        ...s,
+        streakMaxRange: (s.streakMaxRange || 100) + 50,
+        maxRange: (s.streakMaxRange || 100) + 50,
+        maxAttempts: s.maxAttempts - 1,
+        attemptsLeft: s.maxAttempts - 1
     }));
-    
     startNextStreakRound();
-    
+
     const updatedState = getGameState();
     return {
         type: 'success',
@@ -488,77 +404,53 @@ export function handleStreakWin() {
 }
 
 export function handleStreakLoss() {
-    let state = getGameState();
-    
-    if (!state.stats.streak) {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                streak: { current: 0, max: 0, gamesPlayed: 0, gamesWon: 0, bestStreak: 0 }
-            }
-        }));
-        state = getGameState();
+    const state = getGameState();
+    if (isGameOver(state)) {
+        return { type: 'game_over', message: 'This game is over. Start a new game to play again.' };
     }
-    
-    if (state.streakCurrent > ((state.stats.streak && state.stats.streak.bestStreak) || 0)) {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                streak: {
-                    ...state.stats.streak,
-                    bestStreak: state.streakCurrent
-                }
+    endGame();
+    setGameState(s => ({
+        ...s,
+        stats: {
+            ...s.stats,
+            gamesPlayed: s.stats.gamesPlayed + 1,
+            streak: {
+                ...(s.stats.streak || { current: 0, max: 0, gamesPlayed: 0, gamesWon: 0, bestStreak: 0 }),
+                bestStreak: Math.max(((s.stats.streak || {}).bestStreak || 0), s.streakCurrent || 0)
             }
-        }));
-    }
-    
-    setTimeout(() => {
-        import('./ui.js').then(mod => {
-            mod.showEnhancedGameOverScreen({
-                score: 0,
-                winTime: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : 0,
-                numGuesses: state.guessHistory.length,
-                achievements: [],
-                win: false,
-                mode: state.gameMode,
-                difficulty: state.difficulty,
-                usedHelp: state.usedHelp,
-                targetNumber: getCurrentNumber(),
-                guessHistory: state.guessHistory || [],
-                minRange: state.minRange,
-                maxRange: state.maxRange,
-                scoreDetails: null
-            });
-        });
-    }, 2000);
-    
+        }
+    }));
     return {
         type: 'error',
-        message: `Game Over! Your streak: <b>${state.streakCurrent}</b>`
+        message: `Game Over! Your streak: <b>${state.streakCurrent || 0}</b>`,
+        numGuesses: (state.guessHistory || []).length,
+        mode: 'streak',
+        time: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : 0
     };
 }
 
 export function handleHelp() {
     const state = getGameState();
-    if (state.usedHelp) return { type: 'error', message: 'Help already used!' };
-    
-    setGameState(state => ({ ...state, usedHelp: true }));
-    
+    if (isGameOver(state)) {
+        return { type: 'error', message: 'This game is over. Start a new game to play again.' };
+    }
+    // Multiple hints are allowed; each one narrows the range further.
+    // (Help Seeker tiers reward using more hints.)
+    const hintsUsed = (state.hintsUsed || 0) + 1;
+    const fractions = [0.2, 0.1, 0.05, 0.02];
+    const fraction = fractions[Math.min(hintsUsed - 1, fractions.length - 1)];
     const range = state.maxRange - state.minRange;
-    const hintRange = Math.floor(range * 0.2);
+    const hintRange = Math.max(1, Math.floor(range * fraction));
     const lowerBound = Math.max(state.minRange, getCurrentNumber() - hintRange);
     const upperBound = Math.min(state.maxRange, getCurrentNumber() + hintRange);
-    
-    setGameState(state => ({
-        ...state,
-        stats: {
-            ...state.stats,
-            hintsUsed: (state.stats.hintsUsed || 0) + 1
-        }
+
+    setGameState(s => ({
+        ...s,
+        usedHelp: true,
+        hintsUsed,
+        stats: { ...s.stats, hintsUsed: (s.stats.hintsUsed || 0) + 1 }
     }));
-    
+
     return {
         type: 'hint',
         message: `The number is between ${lowerBound} and ${upperBound}`
@@ -567,26 +459,15 @@ export function handleHelp() {
 
 export function generateNumber() {
     const state = getGameState();
-    let targetNumber;
-    if (state.gameMode === 'daily') {
-        targetNumber = generateDailyNumber();
-    } else if (state.gameMode === 'streak') {
-        targetNumber = Math.floor(Math.random() * (state.streakMaxRange - state.minRange + 1)) + state.minRange;
-    } else {
-        targetNumber = Math.floor(Math.random() * (state.maxRange - state.minRange + 1)) + state.minRange;
-    }
-    return targetNumber;
+    if (state.gameMode === 'daily') return generateDailyNumber();
+    const min = state.minRange;
+    const max = state.gameMode === 'streak' ? (state.streakMaxRange || state.maxRange) : state.maxRange;
+    return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-export function generateDailyNumber() {
-    const state = getGameState();
-    const today = new Date().toDateString();
-    let hash = 0;
-    for (let i = 0; i < today.length; i++) {
-        hash = ((hash << 5) - hash) + today.charCodeAt(i);
-        hash = hash & hash;
-    }
-    return state.minRange + (Math.abs(hash) % (state.maxRange - state.minRange + 1));
+/** Same secret for every player on the same UTC day, any difficulty. */
+export function generateDailyNumber(date = new Date()) {
+    return dailyNumberForDate(dailyDateString(date));
 }
 
 export function isPrime(num) {
@@ -599,8 +480,8 @@ export function isPrime(num) {
     return true;
 }
 
-export function getDivisors(num) { 
-    const divisors = []; 
+export function getDivisors(num) {
+    const divisors = [];
     for (let i = 1; i <= num; i++) {
         if (num % i === 0) divisors.push(i);
     }
@@ -610,468 +491,342 @@ export function getDivisors(num) {
 export function getMathHint(number) {
     const state = getGameState();
     const hints = [];
-    if (isPrime(number)) {
-        hints.push("This is a prime number");
-    }
-    if (number % 2 === 0) hints.push("This number is even");
-    if (number % 2 !== 0) hints.push("This number is odd");
-    if (number % 3 === 0) hints.push("This number is divisible by 3");
-    if (number % 5 === 0) hints.push("This number is divisible by 5");
-    if (number % 10 === 0) hints.push("This number is divisible by 10");
+    if (isPrime(number)) hints.push('This is a prime number');
+    if (number % 2 === 0) hints.push('This number is even');
+    if (number % 2 !== 0) hints.push('This number is odd');
+    if (number % 3 === 0) hints.push('This number is divisible by 3');
+    if (number % 5 === 0) hints.push('This number is divisible by 5');
+    if (number % 10 === 0) hints.push('This number is divisible by 10');
     const sqrt = Math.sqrt(number);
-    if (Number.isInteger(sqrt)) {
-        hints.push(`This is a square number (${sqrt} × ${sqrt})`);
-    }
-    const sumOfDigits = number.toString().split('').reduce((sum, digit) => sum + parseInt(digit), 0);
-    if (sumOfDigits > 10) {
-        hints.push(`The sum of its digits is ${sumOfDigits}`);
-    }
-    return hints.length > 0 ? hints[Math.floor(Math.random() * hints.length)] : "This is a number between " + state.minRange + " and " + state.maxRange;
-}
-
-export function calculateScore({numGuesses, winTime, usedHelp, difficulty}) {
-    let score = 1000;
-    score -= 50 * (numGuesses - 1);
-    score -= 2 * winTime;
-    if (usedHelp) score -= 100;
-    let multiplier = 1;
-    if (difficulty === 'medium') multiplier = 1.2;
-    else if (difficulty === 'hard') multiplier = 1.4;
-    else if (difficulty === 'chaos') multiplier = 1.6;
-    score = Math.round(score * multiplier);
-    return Math.max(0, score);
+    if (Number.isInteger(sqrt)) hints.push(`This is a square number (${sqrt} × ${sqrt})`);
+    const sumOfDigits = number.toString().split('').reduce((sum, digit) => sum + parseInt(digit, 10), 0);
+    if (sumOfDigits > 10) hints.push(`The sum of its digits is ${sumOfDigits}`);
+    return hints.length > 0
+        ? hints[Math.floor(Math.random() * hints.length)]
+        : `This is a number between ${state.minRange} and ${state.maxRange}`;
 }
 
 export function startNewGame() {
-    setGameState(state => {
-        if (state.chaosCountdownInterval) clearInterval(state.chaosCountdownInterval);
-        if (state.chaosInterval) clearInterval(state.chaosInterval);
-        if (state.chaosTimeout) clearTimeout(state.chaosTimeout);
-        if (state.blitzInterval) clearInterval(state.blitzInterval);
-        if (state.blitzTimeout) clearTimeout(state.blitzTimeout);
-        let minRange = 1, maxRange = 100, maxAttempts = 12;
-        if (state.gameMode === 'doublechaos') {
-            if (state.difficulty === 'easy') { maxRange = 200; maxAttempts = 12; }
-            else if (state.difficulty === 'medium') { maxRange = 400; maxAttempts = 10; }
-            else if (state.difficulty === 'hard') { maxRange = 600; maxAttempts = 8; }
-            else if (state.difficulty === 'chaos') { maxRange = 1000; maxAttempts = 6; }
-        } else if (state.gameMode === 'breakthebot') {
-            maxAttempts = Infinity;
-        } else {
-            if (state.difficulty === 'easy') { maxRange = 100; maxAttempts = 12; }
-            else if (state.difficulty === 'medium') { maxRange = 250; maxAttempts = 10; }
-            else if (state.difficulty === 'hard') { maxRange = 500; maxAttempts = 8; }
-            else if (state.difficulty === 'chaos') { maxRange = 1000; maxAttempts = 5; }
+    stopAllTimers();
+    const prev = getGameState();
+    const mode = prev.gameMode;
+    const difficulty = prev.difficulty;
+    const base = DEFAULT_RANGES[difficulty] || DEFAULT_RANGES.easy;
+    let minRange = 1, maxRange = base.max, maxAttempts = base.attempts;
+
+    if (mode === 'daily') {
+        minRange = DAILY_MIN; maxRange = DAILY_MAX; maxAttempts = DAILY_ATTEMPTS;
+    } else if (mode === 'doublechaos') {
+        maxRange = { easy: 200, medium: 400, hard: 600, chaos: 1000 }[difficulty] || 200;
+        maxAttempts = { easy: 12, medium: 10, hard: 8, chaos: 6 }[difficulty] || 12;
+    } else if (mode === 'streak') {
+        maxRange = 100; maxAttempts = 12;
+    } else if (mode === 'practice' || mode === 'breakthebot') {
+        maxAttempts = Infinity;
+    } else if (mode === 'sudden') {
+        maxAttempts = 1;
+    }
+
+    let timeLeft = null;
+    if (mode === 'chaos' || mode === 'doublechaos') timeLeft = CHAOS_INTERVAL_MS / 1000;
+    else if (mode === 'blitz') timeLeft = BLITZ_TIME_SEC;
+
+    setGameState(s => ({
+        ...s,
+        gameOver: false,
+        startTime: null,
+        chaosStarted: false,
+        blitzStarted: false,
+        isTransitioning: false,
+        usedHelp: false,
+        hintsUsed: 0,
+        achievementsEarnedThisRound: [],
+        guessHistory: [],
+        botTurn: mode === 'bot',
+        botWon: false,
+        botGuessedNumbers: new Set(),
+        botGuesses: [],
+        botGuessCount: 0,
+        minRange,
+        maxRange,
+        maxAttempts,
+        attemptsLeft: maxAttempts,
+        botMin: minRange,
+        botMax: maxRange,
+        streakCurrent: mode === 'streak' ? 0 : s.streakCurrent,
+        streakMaxRange: mode === 'streak' ? 100 : s.streakMaxRange,
+        timeLeft
+    }));
+
+    if (mode === 'daily') {
+        const existing = getDailyResult();
+        if (existing) {
+            setGameState(s => ({ ...s, gameOver: true, currentNumber: generateDailyNumber() }));
+            if (typeof window !== 'undefined' && window.updateUI) window.updateUI();
+            return { type: 'daily_already_played', result: existing };
         }
-        let botMin = 0, botMax = 0;
-        if (state.gameMode === 'breakthebot') {
-            botMin = minRange;
-            botMax = maxRange;
-        }
-        let timeLeft = null;
-        if (state.gameMode === 'chaos' || state.gameMode === 'doublechaos') {
-            timeLeft = 15;
-        } else if (state.gameMode === 'blitz') {
-            timeLeft = BLITZ_TIME_SEC;
-        }
-        return {
-            ...state,
-            startTime: Date.now(),
-            chaosStarted: false,
-            usedHelp: false,
-            achievementsEarnedThisRound: [],
-            chaosCountdownInterval: null,
-            chaosInterval: null,
-            chaosTimeout: null,
-            botTurn: state.gameMode === 'bot',
-            botGuessedNumbers: new Set(),
-            botGuesses: [],
-            minRange,
-            maxRange,
-            maxAttempts,
-            attemptsLeft: maxAttempts,
-            botMin,
-            botMax,
-            timeLeft
-        };
-    });
-    if (window.updateUI) window.updateUI();
-    const state = getGameState();
+    }
+
     const newNumber = generateNumber();
-    setGameState(state => ({ ...state, currentNumber: newNumber, guessHistory: [] }));
+    setGameState(s => ({ ...s, currentNumber: newNumber }));
     resetEasterEggTracking();
-    const updatedState = getGameState();
-    updateDifficultySettings();
+    if (typeof window !== 'undefined' && window.updateUI) window.updateUI();
     return { type: 'new_game', number: newNumber };
 }
 
+/**
+ * Chaos: one consistent behavior — a visible 15s countdown; when it
+ * reaches zero the secret number changes and the countdown restarts.
+ * There is no parallel lose-timer: you lose only by running out of attempts.
+ */
 export function startChaosTimer() {
     const state = getGameState();
-    if (state.chaosInterval) clearInterval(state.chaosInterval);
-    if (state.chaosCountdownInterval) clearInterval(state.chaosCountdownInterval);
-    if (state.chaosTimeout) clearTimeout(state.chaosTimeout);
-
-    let timeLeft = 15;
-    setGameState(state => ({ ...state, timeLeft }));
-    const chaosTimer = document.getElementById('chaosTimer');
-
-    let chaosTimeout = setTimeout(() => {
-        handleLoss();
-        if (chaosTimer) chaosTimer.classList.add('hidden');
-    }, 15000);
-
+    if (isGameOver(state) || state.chaosStarted) return;
+    let timeLeft = CHAOS_INTERVAL_MS / 1000;
     const countdownInterval = setInterval(() => {
-        timeLeft--;
-        setGameState(state => ({ ...state, timeLeft }));
-        if (window.updateUI) window.updateUI();
-        if (timeLeft <= 0) {
+        if (isGameOver(getGameState())) {
             clearInterval(countdownInterval);
-            clearTimeout(chaosTimeout);
-            clearInterval(chaosInterval);
-            const lossResult = handleLoss();
-            import('./ui.js').then(mod => {
-                const state = getGameState();
-                mod.showEnhancedGameOverScreen({
-                    score: 0,
-                    winTime: 15,
-                    numGuesses: 0,
-                    achievements: [],
-                    win: false,
-                    mode: 'chaos',
-                    difficulty: state.difficulty,
-                    usedHelp: false,
-                    targetNumber: getCurrentNumber(),
-                    guessHistory: state.guessHistory || [],
-                    minRange: state.minRange,
-                    maxRange: state.maxRange,
-                    scoreDetails: null
-                });
-            });
+            return;
+        }
+        timeLeft--;
+        if (timeLeft <= 0) {
+            const newNumber = generateNumber();
+            setGameState(s => ({ ...s, currentNumber: newNumber }));
+            timeLeft = CHAOS_INTERVAL_MS / 1000;
             const feedbackElem = document.getElementById('feedbackMessage');
             if (feedbackElem) {
-                feedbackElem.textContent = "Time's up! You lost.";
-                feedbackElem.className = 'error';
+                feedbackElem.textContent = 'The secret number has changed!';
+                feedbackElem.className = 'hint';
             }
-            const guessInput = document.getElementById('guessInput');
-            const submitGuess = document.getElementById('submitGuess');
-            const helpButton = document.getElementById('helpButton');
-            if (guessInput) guessInput.disabled = true;
-            if (submitGuess) submitGuess.disabled = true;
-            if (helpButton) helpButton.disabled = true;
         }
+        setGameState(s => ({ ...s, timeLeft }));
+        if (window.updateUI) window.updateUI();
     }, 1000);
-
-    const chaosInterval = setInterval(() => {
-        const newNumber = generateNumber();
-        setGameState(state => ({ ...state, currentNumber: newNumber }));
-        timeLeft = 15;
-        setGameState(state => ({ ...state, timeLeft }));
-        clearTimeout(chaosTimeout);
-        chaosTimeout = setTimeout(() => {
-            handleLoss();
-            if (chaosTimer) chaosTimer.classList.add('hidden');
-        }, 15000);
-    }, 15000);
-
-    setGameState(state => ({
-        ...state,
-        chaosInterval,
-        chaosCountdownInterval: countdownInterval,
-        chaosTimeout,
-        timeLeft
+    setGameState(s => ({
+        ...s, chaosStarted: true, chaosCountdownInterval: countdownInterval,
+        chaosInterval: null, chaosTimeout: null, timeLeft
     }));
+    if (window.updateUI) window.updateUI();
 }
 
+/**
+ * Double Chaos: visible 15s countdown; at zero both the range and the
+ * secret number change. Losing happens only via exhausted attempts.
+ */
 export function startDoubleChaosTimer() {
     const state = getGameState();
-    if (!state.chaosStarted) return;
-    if (state.chaosCountdownInterval) return;
-    if (state.chaosInterval) clearInterval(state.chaosInterval);
-    if (state.chaosCountdownInterval) clearInterval(state.chaosCountdownInterval);
-
-    let timeLeft = 15;
-    setGameState(state => ({ ...state, timeLeft }));
-    const chaosTimer = document.getElementById('chaosTimer');
-    if (chaosTimer) chaosTimer.classList.remove('hidden');
+    if (isGameOver(state) || state.chaosStarted) return;
+    let timeLeft = CHAOS_INTERVAL_MS / 1000;
 
     function setNewRangeAndNumber() {
         const currentState = getGameState();
-        if (currentState.attemptsLeft <= 0) {
-            if (window.updateUI) window.updateUI();
-            const lossResult = handleLoss();
-            import('./ui.js').then(mod => {
-                const state = getGameState();
-                mod.showEnhancedGameOverScreen({
-                    score: 0,
-                    winTime: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : 0,
-                    numGuesses: state.guessHistory ? state.guessHistory.length : 0,
-                    achievements: [],
-                    win: false,
-                    mode: state.gameMode,
-                    difficulty: state.difficulty,
-                    usedHelp: state.usedHelp,
-                    targetNumber: getCurrentNumber(),
-                    guessHistory: state.guessHistory || [],
-                    minRange: state.minRange,
-                    maxRange: state.maxRange,
-                    scoreDetails: null
-                });
-            });
-            return;
-        }
-        let fullMin = 1, fullMax = 200, attempts = 12;
-        if (currentState.difficulty === 'medium') { fullMax = 400; attempts = 10; }
-        else if (currentState.difficulty === 'hard') { fullMax = 600; attempts = 8; }
-        else if (currentState.difficulty === 'chaos') { fullMax = 1000; attempts = 6; }
-        let min = Math.floor(Math.random() * (fullMax - fullMin - 10 + 1)) + fullMin;
+        if (isGameOver(currentState)) return;
+        const fullMax = { easy: 200, medium: 400, hard: 600, chaos: 1000 }[currentState.difficulty] || 200;
+        let min = Math.floor(Math.random() * (fullMax - 10)) + 1;
         let max = Math.floor(Math.random() * (fullMax - min + 1)) + min;
-        if (max - min < 10) max = min + 10;
+        if (max - min < 10) max = Math.min(fullMax, min + 10);
         if (max > fullMax) max = fullMax;
-
-        const submitGuess = document.getElementById('submitGuess');
-        if (submitGuess) submitGuess.disabled = true;
-
-        setGameState(state => ({
-            ...state,
-            isTransitioning: true
+        setGameState(s => ({
+            ...s,
+            minRange: min,
+            maxRange: max,
+            currentNumber: Math.floor(Math.random() * (max - min + 1)) + min
         }));
-
-        setTimeout(() => {
-            setGameState(state => ({
-                ...state,
-                minRange: min,
-                maxRange: max,
-                currentNumber: Math.floor(Math.random() * (max - min + 1)) + min,
-                isTransitioning: false,
-                chaosStarted: true
-            }));
-            const feedbackElem = document.getElementById('feedbackMessage');
-            if (feedbackElem) {
-                feedbackElem.textContent = 'The range and number have changed!';
-                feedbackElem.classList.add('slide-in');
-                setTimeout(() => feedbackElem.classList.remove('slide-in'), 700);
-            }
-            if (window.updateUI) window.updateUI();
-            const rangeElem = document.getElementById('numberRange');
-            if (rangeElem) {
-                rangeElem.classList.add('range-animate');
-                setTimeout(() => rangeElem.classList.remove('range-animate'), 700);
-            }
-            setTimeout(() => {
-                if (submitGuess) submitGuess.disabled = false;
-            }, 100);
-        }, 100);
+        const feedbackElem = document.getElementById('feedbackMessage');
+        if (feedbackElem) {
+            feedbackElem.textContent = 'The range and number have changed!';
+            feedbackElem.className = 'hint';
+        }
+        if (window.updateUI) window.updateUI();
     }
 
     const countdownInterval = setInterval(() => {
+        if (isGameOver(getGameState())) {
+            clearInterval(countdownInterval);
+            return;
+        }
         timeLeft--;
-        setGameState(state => ({ ...state, timeLeft }));
-        if (window.updateUI) window.updateUI();
         if (timeLeft <= 0) {
             setNewRangeAndNumber();
-            timeLeft = 15;
-            setGameState(state => ({ ...state, timeLeft }));
+            timeLeft = CHAOS_INTERVAL_MS / 1000;
         }
+        setGameState(s => ({ ...s, timeLeft }));
+        if (window.updateUI) window.updateUI();
     }, 1000);
 
-    setGameState(state => ({
-        ...state,
-        chaosCountdownInterval: countdownInterval,
-        chaosInterval: null,
-        timeLeft
+    setGameState(s => ({
+        ...s, chaosStarted: true, chaosCountdownInterval: countdownInterval,
+        chaosInterval: null, chaosTimeout: null, timeLeft
     }));
+    if (window.updateUI) window.updateUI();
 }
 
+/** Blitz: visible 30s countdown, restarted fresh every game. */
 export function startBlitzTimer() {
     const state = getGameState();
-    if (state.blitzTimeout) clearTimeout(state.blitzTimeout);
-    if (state.blitzInterval) clearInterval(state.blitzInterval);
-
-    const chaosTimer = document.getElementById('chaosTimer');
-    if (chaosTimer) chaosTimer.classList.remove('hidden');
+    if (isGameOver(state) || state.blitzStarted) return;
     let timeLeft = BLITZ_TIME_SEC;
-    setGameState(state => ({ ...state, timeLeft }));
-    if (window.updateUI) window.updateUI();
-
     const interval = setInterval(() => {
+        if (isGameOver(getGameState())) {
+            clearInterval(interval);
+            return;
+        }
         timeLeft--;
-        setGameState(state => ({ ...state, timeLeft }));
+        setGameState(s => ({ ...s, timeLeft: Math.max(0, timeLeft) }));
         if (window.updateUI) window.updateUI();
         if (timeLeft <= 0) {
             clearInterval(interval);
-            if (chaosTimer) chaosTimer.classList.add('hidden');
             handleBlitzTimeout();
         }
     }, 1000);
-
-    setGameState(state => ({
-        ...state,
-        blitzTimeout: setTimeout(() => {
-            handleBlitzTimeout();
-        }, BLITZ_TIME_SEC * 1000),
-        blitzInterval: interval,
-        timeLeft
+    setGameState(s => ({
+        ...s, blitzStarted: true, blitzInterval: interval, blitzTimeout: null, timeLeft
     }));
+    if (window.updateUI) window.updateUI();
 }
 
 export function handleBlitzTimeout() {
+    if (isGameOver(getGameState())) return;
     const lossResult = handleLoss();
     const feedbackElem = document.getElementById('feedbackMessage');
     if (feedbackElem) {
         feedbackElem.textContent = "Time's up! You lost.";
         feedbackElem.className = 'error';
     }
-    const guessInput = document.getElementById('guessInput');
-    const submitGuess = document.getElementById('submitGuess');
-    const helpButton = document.getElementById('helpButton');
-    if (guessInput) guessInput.disabled = true;
-    if (submitGuess) submitGuess.disabled = true;
-    if (helpButton) helpButton.disabled = true;
+    for (const id of ['guessInput', 'submitGuess', 'helpButton']) {
+        const el = document.getElementById(id);
+        if (el) el.disabled = true;
+    }
     import('./ui.js').then(mod => {
         const state = getGameState();
         mod.showEnhancedGameOverScreen({
             score: 0,
             winTime: BLITZ_TIME_SEC,
-            numGuesses: 0,
+            numGuesses: lossResult.numGuesses || 0,
             achievements: [],
             win: false,
             mode: 'blitz',
             difficulty: state.difficulty,
-            usedHelp: false,
-                    targetNumber: getCurrentNumber(),
-                    guessHistory: state.guessHistory || [],
+            usedHelp: state.usedHelp,
+            targetNumber: getCurrentNumber(),
+            guessHistory: state.guessHistory || [],
             minRange: state.minRange,
             maxRange: state.maxRange,
             scoreDetails: null
         });
+        mod.saveToLocalStorage();
     });
 }
 
 export function breakTheBotTakeTurn() {
     const state = getGameState();
-    if (state.gameMode !== 'breakthebot' || state.botTurn === false) return;
+    if ((state.gameMode !== 'breakthebot' && state.gameMode !== 'bot') ||
+        state.botTurn === false || isGameOver(state)) {
+        return null;
+    }
 
-    let botGuess;
-    let tries = 0;
-    const guessed = state.botGuessedNumbers instanceof Set ? state.botGuessedNumbers : new Set(state.botGuessedNumbers || []);
+    const guessed = state.botGuessedNumbers instanceof Set
+        ? state.botGuessedNumbers
+        : new Set(state.botGuessedNumbers || []);
     const min = state.minRange;
     const max = state.maxRange;
     const number = getCurrentNumber();
-    let intendedGuess = null;
-    function getAvailableNumbers() {
-        const arr = [];
-        for (let i = min; i <= max; i++) {
-            if (!guessed.has(i)) arr.push(i);
-        }
-        return arr;
+    const availableNumbers = [];
+    for (let i = min; i <= max; i++) {
+        if (!guessed.has(i)) availableNumbers.push(i);
     }
-    function getClosestAvailable(target, available) {
-        if (available.length === 0) return null;
-        return available.reduce((prev, curr) => Math.abs(curr - target) < Math.abs(prev - target) ? curr : prev, available[0]);
-    }
-    const availableNumbers = getAvailableNumbers();
-    if (availableNumbers.length === 0) return;
+    if (availableNumbers.length === 0) return null;
+
+    let intendedGuess;
+    const botMin = Math.max(min, state.botMin || min);
+    const botMax = Math.min(max, state.botMax || max);
     if (state.difficulty === 'easy') {
         intendedGuess = availableNumbers[Math.floor(Math.random() * availableNumbers.length)];
-    } else if (state.difficulty === 'medium') {
-        if (Math.random() < 0.7) {
-            intendedGuess = Math.floor((state.botMin + state.botMax) / 2);
-        } else {
-            intendedGuess = availableNumbers[Math.floor(Math.random() * availableNumbers.length)];
-        }
-    } else if (state.difficulty === 'hard') {
-        if (Math.random() < 0.9) {
-            intendedGuess = Math.floor((state.botMin + state.botMax) / 2);
-        } else {
-            intendedGuess = availableNumbers[Math.floor(Math.random() * availableNumbers.length)];
-        }
-    } else if (state.difficulty === 'chaos') {
-        intendedGuess = Math.floor((state.botMin + state.botMax) / 2);
-    }
-    if (guessed.has(intendedGuess) || intendedGuess < min || intendedGuess > max) {
-        botGuess = getClosestAvailable(intendedGuess, availableNumbers);
+    } else if (state.difficulty === 'medium' && Math.random() >= 0.7) {
+        intendedGuess = availableNumbers[Math.floor(Math.random() * availableNumbers.length)];
+    } else if (state.difficulty === 'hard' && Math.random() >= 0.9) {
+        intendedGuess = availableNumbers[Math.floor(Math.random() * availableNumbers.length)];
     } else {
-        botGuess = intendedGuess;
+        intendedGuess = Math.floor((botMin + botMax) / 2);
     }
-    setGameState(state => ({
-        ...state,
-        botGuessedNumbers: new Set([...guessed, botGuess]),
-        botGuessCount: (state.botGuessCount || 0) + 1
-    }));
+    const botGuess = (guessed.has(intendedGuess) || intendedGuess < min || intendedGuess > max)
+        ? availableNumbers.reduce(
+            (prev, curr) => Math.abs(curr - intendedGuess) < Math.abs(prev - intendedGuess) ? curr : prev,
+            availableNumbers[0])
+        : intendedGuess;
+
     const range = max - min;
-    let guessType = '';
-    let feedback = '';
     const diff = Math.abs(botGuess - number);
     let direction = '';
     if (botGuess < number && botGuess < max) direction = 'higher';
     else if (botGuess > number && botGuess > min) direction = 'lower';
-    if (diff <= 5) {
+    let guessType = 'neutral';
+    let feedback = direction ? `Try ${direction}!` : 'Try again!';
+    if (diff <= 5 && botGuess !== number) {
         feedback = direction ? `Hot! Try ${direction}!` : 'Hot!';
         guessType = 'hot';
     } else if (diff >= Math.floor(range * 0.3)) {
         feedback = direction ? `Cold! Try ${direction}!` : 'Cold!';
         guessType = 'cold';
-    } else {
-        feedback = direction ? `Try ${direction}!` : 'Try again!';
     }
-    setGameState(state => ({
-        ...state,
-        botGuesses: [...(state.botGuesses || []), { value: botGuess, type: guessType }]
+    if (botGuess === number) guessType = 'correct';
+
+    setGameState(s => ({
+        ...s,
+        botGuessedNumbers: new Set([...guessed, botGuess]),
+        botGuessCount: (s.botGuessCount || 0) + 1,
+        botGuesses: [...(s.botGuesses || []), { value: botGuess, type: guessType }],
+        botMin: ['medium', 'hard', 'chaos'].includes(s.difficulty) && botGuess < number
+            ? Math.max(s.botMin || min, botGuess + 1) : s.botMin,
+        botMax: ['medium', 'hard', 'chaos'].includes(s.difficulty) && botGuess > number
+            ? Math.min(s.botMax || max, botGuess - 1) : s.botMax
     }));
-    if (['medium', 'hard', 'chaos'].includes(state.difficulty)) {
-        if (botGuess < number) {
-            setGameState(state => ({ ...state, botMin: botGuess + 1 }));
-        } else if (botGuess > number) {
-            setGameState(state => ({ ...state, botMax: botGuess - 1 }));
-        }
-    }
+
     if (botGuess === number) {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                gamesPlayed: state.stats.gamesPlayed + 1
-            },
-            botTurn: false
+        endGame();
+        setGameState(s => ({
+            ...s,
+            botWon: true,
+            stats: { ...s.stats, gamesPlayed: s.stats.gamesPlayed + 1 }
         }));
         const feedbackElem = document.getElementById('feedbackMessage');
         if (feedbackElem) {
-            feedbackElem.textContent = "The bot found the number! You lost.";
+            feedbackElem.textContent = 'The bot found the number! You lost.';
             feedbackElem.className = 'error';
         }
-        const guessInput = document.getElementById('guessInput');
-        const submitGuess = document.getElementById('submitGuess');
-        const helpButton = document.getElementById('helpButton');
-        if (guessInput) guessInput.disabled = true;
-        if (submitGuess) submitGuess.disabled = true;
-        if (helpButton) helpButton.disabled = true;
+        for (const id of ['guessInput', 'submitGuess', 'helpButton']) {
+            const el = document.getElementById(id);
+            if (el) el.disabled = true;
+        }
         import('./ui.js').then(mod => {
-            const state = getGameState();
+            const s = getGameState();
             mod.showEnhancedGameOverScreen({
                 score: 0,
-                winTime: state.startTime ? Math.round((Date.now() - state.startTime) / 1000) : 0,
-                numGuesses: state.guessHistory ? state.guessHistory.length : 0,
+                winTime: s.startTime ? Math.round((Date.now() - s.startTime) / 1000) : 0,
+                numGuesses: (s.guessHistory || []).length,
                 achievements: [],
                 win: false,
-                mode: state.gameMode,
-                difficulty: state.difficulty,
-                usedHelp: state.usedHelp,
-                    targetNumber: getCurrentNumber(),
-                    guessHistory: state.guessHistory || [],
-                minRange: state.minRange,
-                maxRange: state.maxRange,
+                mode: s.gameMode,
+                difficulty: s.difficulty,
+                usedHelp: s.usedHelp,
+                targetNumber: getCurrentNumber(),
+                guessHistory: s.guessHistory || [],
+                minRange: s.minRange,
+                maxRange: s.maxRange,
                 scoreDetails: null
             });
+            mod.saveToLocalStorage();
         });
         return { type: 'bot_won', guess: botGuess };
     }
-    setGameState(state => ({ ...state, botTurn: false }));
+    setGameState(s => ({ ...s, botTurn: false }));
     return { type: 'bot_guess', guess: botGuess, feedback, guessType };
 }
 
+export const botTakeTurn = breakTheBotTakeTurn;
+
 export function getTodayKey() {
-    const today = new Date().toISOString().slice(0, 10);
-    return `guessRushDaily_${today}`;
+    return `guessRushDaily_${dailyDateString()}`;
 }
 
 export function saveDailyResult(result) {
@@ -1079,80 +834,47 @@ export function saveDailyResult(result) {
 }
 
 export function getDailyResult() {
-    const data = getItem(getTodayKey());
-    return data ? data : null;
+    return getItem(getTodayKey()) || null;
 }
 
 export function showDailyResultMessage(result) {
-    return {
-        type: 'daily_result',
-        result
-    };
+    return { type: 'daily_result', result };
 }
 
+/** Daily stats are updated only for daily-mode games, once per UTC day. */
 export function updateDailyStats(win) {
-    const today = getTodayDateStr();
     const state = getGameState();
-    const stats = state.stats.dailyStats;
-    
-    if (stats.lastWinDate !== today) {
-        setGameState(state => ({
-            ...state,
-            stats: {
-                ...state.stats,
-                dailyStats: {
-                    ...state.stats.dailyStats,
-                    daysPlayed: state.stats.dailyStats.daysPlayed + 1
-                }
+    if (state.gameMode !== 'daily') return;
+    const today = dailyDateString();
+    const stats = state.stats.dailyStats || {
+        daysPlayed: 0, daysWon: 0, currentStreak: 0, maxStreak: 0,
+        lastWinDate: null, lastPlayedDate: null
+    };
+    if (stats.lastPlayedDate === today) return;
+
+    const yesterday = dailyDateString(new Date(Date.now() - 86400000));
+    const currentStreak = win
+        ? (stats.lastWinDate === yesterday ? (stats.currentStreak || 0) + 1 : 1)
+        : 0;
+    setGameState(s => ({
+        ...s,
+        stats: {
+            ...s.stats,
+            dailyStats: {
+                ...stats,
+                daysPlayed: (stats.daysPlayed || 0) + 1,
+                daysWon: (stats.daysWon || 0) + (win ? 1 : 0),
+                currentStreak,
+                maxStreak: Math.max(stats.maxStreak || 0, currentStreak),
+                lastWinDate: win ? today : stats.lastWinDate,
+                lastPlayedDate: today
             }
-        }));
-        
-        if (win) {
-            setGameState(state => ({
-                ...state,
-                stats: {
-                    ...state.stats,
-                    dailyStats: {
-                        ...state.stats.dailyStats,
-                        daysWon: state.stats.dailyStats.daysWon + 1,
-                        currentStreak: (state.stats.dailyStats.lastWinDate && (new Date(today) - new Date(state.stats.dailyStats.lastWinDate) === 86400000)) 
-                            ? state.stats.dailyStats.currentStreak + 1 
-                            : 1,
-                        lastWinDate: today
-                    }
-                }
-            }));
-            
-            const newState = getGameState();
-            if (newState.stats.dailyStats.currentStreak > newState.stats.dailyStats.maxStreak) {
-                setGameState(state => ({
-                    ...state,
-                    stats: {
-                        ...state.stats,
-                        dailyStats: {
-                            ...state.stats.dailyStats,
-                            maxStreak: newState.stats.dailyStats.currentStreak
-                        }
-                    }
-                }));
-            }
-        } else {
-            setGameState(state => ({
-                ...state,
-                stats: {
-                    ...state.stats,
-                    dailyStats: {
-                        ...state.stats.dailyStats,
-                        currentStreak: 0
-                    }
-                }
-            }));
         }
-    }
+    }));
 }
 
 export function getTodayDateStr() {
-    return new Date().toISOString().slice(0, 10);
+    return dailyDateString();
 }
 
 export function getGuessHistory() {
@@ -1160,58 +882,28 @@ export function getGuessHistory() {
 }
 
 export function setGuessHistory(history) {
-    setGameState(state => ({ ...state, guessHistory: history }));
-}
-
-/**
- * Validate and parse dates for daily mode streaks.
- * @param {string} dateStr
- * @returns {Date|null}
- */
-function safeParseDate(dateStr) {
-    const d = new Date(dateStr);
-    return isNaN(d.getTime()) ? null : d;
+    setGameState(s => ({ ...s, guessHistory: history }));
 }
 
 export function startNextStreakRound() {
-    setGameState(state => ({
-        ...state,
-        currentNumber: generateNumber(),
-        attemptsLeft: state.maxAttempts,
+    const state = getGameState();
+    const newNumber = Math.floor(Math.random() * ((state.streakMaxRange || 100) - state.minRange + 1)) + state.minRange;
+    setGameState(s => ({
+        ...s,
+        currentNumber: newNumber,
+        gameOver: false,
+        startTime: null,
         usedHelp: false,
-        achievementsEarnedThisRound: [],
+        hintsUsed: 0,
         guessHistory: []
     }));
+    resetEasterEggTracking();
 }
 
-/**
- * Check if the current game was perfect (1 guess, no hints, under 5 seconds)
- * @param {number} numGuesses 
- * @param {number} winTime 
- * @param {boolean} usedHelp 
- * @returns {boolean} 
- */
-export function isPerfectGame(numGuesses, winTime, usedHelp) {
-    return numGuesses === 1 && !usedHelp && winTime < 5;
-}
-
-/**
- * Update perfect games counter if the game was perfect
- * @param {number} numGuesses 
- * @param {number} winTime 
- * @param {boolean} usedHelp 
- */
 export function updatePerfectGamesCounter(numGuesses, winTime, usedHelp) {
-    const isPerfect = isPerfectGame(numGuesses, winTime, usedHelp);
-    if (isPerfect) {
-        const state = getGameState();
-        setGameState(state => ({
-            stats: {
-                ...state.stats,
-                perfectGames: (state.stats.perfectGames || 0) + 1
-            }
-        }));
-        return true;
-    }
-    return false;
-} 
+    if (!isPerfectGame(numGuesses, winTime, usedHelp)) return false;
+    setGameState(s => ({
+        stats: { ...s.stats, perfectGames: (s.stats.perfectGames || 0) + 1 }
+    }));
+    return true;
+}

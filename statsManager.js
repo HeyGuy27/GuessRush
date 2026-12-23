@@ -11,7 +11,8 @@ const defaultPersonalBests = {
     doublechaos: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
     streak: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
     sudden: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-    reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
+    reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
+    practice: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
 };
 
 const defaultAdvancedStats = {
@@ -24,7 +25,9 @@ const defaultAdvancedStats = {
     doublechaos: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
     streak: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
     sudden: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
-    reverse: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() }
+    reverse: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
+    daily: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() },
+    practice: { easy: baseStats(), medium: baseStats(), hard: baseStats(), chaos: baseStats() }
 };
 
 const defaultRanking = {
@@ -280,7 +283,9 @@ export function getRankingProgress() {
  * @returns {number} 
  */
 export function calculateEfficiency(attempts, maxAttempts, time, difficulty) {
-    const attemptEfficiency = Math.max(0, 100 - ((attempts / maxAttempts) * 100));
+    const attemptEfficiency = Number.isFinite(maxAttempts) && maxAttempts > 0
+        ? Math.max(0, 100 - ((attempts / maxAttempts) * 100))
+        : 50;
     
     const timeEfficiency = Math.max(0, 100 - (time / 60) * 20); 
     

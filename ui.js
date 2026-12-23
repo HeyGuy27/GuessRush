@@ -13,9 +13,10 @@ import {
     startDoubleChaosTimer as gameLogicStartDoubleChaosTimer,
     startBlitzTimer as gameLogicStartBlitzTimer,
     isPerfectGame,
-    updatePerfectGamesCounter
+    stopAllTimers
 } from './gameLogic.js';
 import { updateDifficultySettings } from './difficulty.js';
+import { escapeHtml } from './logic.js';
 import { 
     getFormattedPersonalBests, 
     getCalculatedStats, 
@@ -80,6 +81,32 @@ function loadFromLocalStorage() {
     const savedEasterEggs = getItem('guessRushEasterEggs');
 
     if (savedStats) {
+        // Revive legacy saves where JSON turned Infinity into null,
+        // and fill in modes added later so stats never become NaN.
+        const modes = ['classic','chaos','math','daily','streak','reverse','blitz',
+            'sudden','breakthebot','doublechaos','practice'];
+        if (savedStats.bestScore === null) savedStats.bestScore = Infinity;
+        savedStats.bestByMode = savedStats.bestByMode || {};
+        savedStats.personalBests = savedStats.personalBests || {};
+        savedStats.advancedStats = savedStats.advancedStats || {};
+        for (const mode of modes) {
+            if (savedStats.bestByMode[mode] == null) savedStats.bestByMode[mode] = Infinity;
+            const bests = savedStats.personalBests[mode] ||
+                { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 };
+            if (bests.bestScore === null) bests.bestScore = Infinity;
+            if (bests.bestTime === null) bests.bestTime = Infinity;
+            savedStats.personalBests[mode] = bests;
+            if (!savedStats.advancedStats[mode]) {
+                const empty = () => ({ gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 });
+                savedStats.advancedStats[mode] =
+                    { easy: empty(), medium: empty(), hard: empty(), chaos: empty() };
+            }
+        }
+        savedStats.dailyStats = {
+            daysPlayed: 0, daysWon: 0, currentStreak: 0, maxStreak: 0,
+            lastWinDate: null, lastPlayedDate: null,
+            ...(savedStats.dailyStats || {})
+        };
         setGameState(state => ({ ...state, stats: savedStats }));
     }
     if (savedAchievementsTiers) {
@@ -104,7 +131,7 @@ export function saveToLocalStorage() {
     const state = getGameState();
     setItem('guessRushStats', state.stats);
     setItem('guessRushAchievementsTiers', state.achievementsTiers || {});
-    setItem('guessRushAchievements', Array.from(state.achievements));
+    setItem('guessRushAchievements', Array.from(state.achievements || []));
     if (state.easterEggs) {
         setItem('guessRushEasterEggs', state.easterEggs);
     }
@@ -125,11 +152,7 @@ export function setupEventListeners() {
         if (e.key === 'Enter') handleGuess();
     });
     
-    const resetWelcomeBtn = document.getElementById('resetWelcome');
-    if (resetWelcomeBtn) {
-        resetWelcomeBtn.addEventListener('click', handleResetWelcome);
-    }
-    
+
     const openPanelBtn = document.getElementById('openAchievementsPanel');
     const closePanelBtn = document.getElementById('closeAchievementsPanel');
     const panelModal = document.getElementById('achievementsPanelModal');
@@ -257,23 +280,7 @@ function updateThemeButtons(activeTheme) {
 function handleGameModeChange() {
     setGameState(state => ({ ...state, gameMode: elements.gameMode.value, difficulty: 'easy' }));
     updateDifficultyDropdownForMode(elements.gameMode.value);
-    const currentState = getGameState();
-    if (currentState.chaosInterval) {
-        clearInterval(currentState.chaosInterval);
-        setGameState(state => ({ ...state, chaosInterval: null }));
-    }
-    if (currentState.botInterval) {
-        clearInterval(currentState.botInterval);
-        setGameState(state => ({ ...state, botInterval: null }));
-    }
-    if (currentState.blitzTimeout) {
-        clearTimeout(currentState.blitzTimeout);
-        setGameState(state => ({ ...state, blitzTimeout: null }));
-    }
-    if (currentState.blitzInterval) {
-        clearInterval(currentState.blitzInterval);
-        setGameState(state => ({ ...state, blitzInterval: null }));
-    }
+    stopAllTimers();
     updateDifficultySettings();
     startNewGameWithTransition();
     updateModeExplanation(); 
@@ -321,7 +328,7 @@ export function updateUI() {
     let totalTime = null;
     if (state.gameMode === 'blitz') {
         showCircle = true;
-        totalTime = window.BLITZ_TIME_SEC || 30;
+        totalTime = BLITZ_TIME_SEC;
         timeLeft = typeof state.timeLeft === 'number' ? state.timeLeft : totalTime;
     } else if (state.gameMode === 'chaos' || state.gameMode === 'doublechaos') {
         showCircle = true;
@@ -348,12 +355,9 @@ export function updateUI() {
     if (elements.numberRange) {
         elements.numberRange.textContent = `${state.minRange}-${state.maxRange}`;
     }
-    if (state.gameMode === 'blitz' || state.gameMode === 'chaos' || state.gameMode === 'doublechaos') {
-        if (elements.chaosTimer) elements.chaosTimer.classList.add('hidden');
-    } else {
-        if (elements.chaosTimer) elements.chaosTimer.classList.add('hidden');
-    }
-    updateDailyChallengeInfo(); 
+    updateDailyChallengeInfo();
+    // Daily is fixed for everyone: difficulty cannot change it.
+    if (elements.difficulty) elements.difficulty.disabled = state.gameMode === 'daily';
     updateStatsDisplay();
     elements.difficulty.parentElement.style.display = '';
     const diffExp = document.getElementById('difficultyExplanation');
@@ -442,7 +446,7 @@ export function updateAchievementsDisplay() {
         else if (tier === 'silver') bgColor = 'rgba(176,176,176,0.13)';
         else if (tier === 'gold') bgColor = 'rgba(255,215,0,0.13)';
         else if (tier === 'platinum') bgColor = 'rgba(0,230,230,0.13)';
-        achievementsList.innerHTML += `<div class="achievement-earned" style="border-left:4px solid ${color};background:${bgColor};border-radius:12px;padding:1em 1.2em;margin:0.5em 0;display:flex;flex-direction:column;gap:0.2em;"><span class="ach-icon">${icon}</span> <b>${name}</b> <span class="tier-label" style="color:${color}">${tier ? tier.charAt(0).toUpperCase() + tier.slice(1) : ''}</span><br><span class="ach-desc">${desc}</span></div>`;
+        achievementsList.innerHTML += `<div class="achievement-earned" style="border-left:4px solid ${color};background:${bgColor};border-radius:12px;padding:1em 1.2em;margin:0.5em 0;display:flex;flex-direction:column;gap:0.2em;"><span class="ach-icon">${icon}</span> <b>${escapeHtml(name)}</b> <span class="tier-label" style="color:${color}">${tier ? tier.charAt(0).toUpperCase() + tier.slice(1) : ''}</span><br><span class="ach-desc">${escapeHtml(desc)}</span></div>`;
     }
 }
 
@@ -471,9 +475,9 @@ export function showAchievementNotification(achievement, tier = null) {
         <div style="display: flex; align-items: center; gap: 0.5rem;">
             <span style="font-size: 1.5rem;">${icon}</span>
             <div>
-                <div style="font-weight: bold;">${achievement}${tierText}</div>
+                <div style="font-weight: bold;">${escapeHtml(achievement)}${tierText}</div>
                 <div style="font-size: 0.9rem; opacity: 0.9;">
-                    ${getAchievementDescription(achievement, tier)}
+                    ${escapeHtml(getAchievementDescription(achievement, tier))}
                 </div>
             </div>
         </div>
@@ -774,7 +778,7 @@ export function showPlayerNameModal(initial = false) {
 export function updatePlayerNameDisplay() {
     const name = getItem('guessRushPlayerName') || 'Player 1';
     const el = document.getElementById('playerNameDisplay');
-    if (el) el.innerHTML = `👤 <b>${name}</b> <button id="changePlayerNameBtn" title="Change name" style="font-size:0.9em;margin-left:0.5em;">✏️</button>`;
+    if (el) el.innerHTML = `👤 <b>${escapeHtml(name)}</b> <button id="changePlayerNameBtn" title="Change name" style="font-size:0.9em;margin-left:0.5em;">✏️</button>`;
     setTimeout(() => {
         const btn = document.getElementById('changePlayerNameBtn');
         if (btn) btn.onclick = () => showPlayerNameModal(false);
@@ -1021,10 +1025,10 @@ export function renderPersonalStats() {
         <div class="personal-stats-section">
             <h3>Best Scores by Mode</h3>
             <div class="mode-scores">
-                <div class="mode-score">Classic: ${showScore(state.stats.bestByMode.classic)}</div>
-                <div class="mode-score">Chaos: ${showScore(state.stats.bestByMode.chaos)}</div>
-                <div class="mode-score">Math: ${showScore(state.stats.bestByMode.math)}</div>
-                <div class="mode-score">Daily: ${showScore(state.stats.bestByMode.daily)}</div>
+                <div class="mode-score">Classic: ${showScore((state.stats.bestByMode || {}).classic)}</div>
+                <div class="mode-score">Chaos: ${showScore((state.stats.bestByMode || {}).chaos)}</div>
+                <div class="mode-score">Math: ${showScore((state.stats.bestByMode || {}).math)}</div>
+                <div class="mode-score">Daily: ${showScore((state.stats.bestByMode || {}).daily)}</div>
             </div>
         </div>
         ${state.stats.streak ? `
@@ -1156,8 +1160,8 @@ export function renderAchievementsPanel() {
         item.innerHTML = `
             <span class="achievement-panel-icon" style="color:${color}">${icon}</span>
             <div class="achievement-panel-info">
-                <div class="achievement-panel-name">${name} <span class="achievement-panel-tier">${label}</span></div>
-                <div class="achievement-panel-description">${desc}</div>
+                <div class="achievement-panel-name">${escapeHtml(name)} <span class="achievement-panel-tier">${escapeHtml(label)}</span></div>
+                <div class="achievement-panel-description">${escapeHtml(desc)}</div>
                 ${extra}
             </div>
         `;
@@ -1167,7 +1171,7 @@ export function renderAchievementsPanel() {
 
 export function handleResetAchievements() {
     if (confirm('Are you sure you want to reset all achievements? This cannot be undone.')) { 
-        setGameState(state => ({ ...state, achievementsTiers: {} }));
+        setGameState(state => ({ ...state, achievementsTiers: {}, achievements: new Set(), achievementsEarnedThisRound: [] }));
         saveToLocalStorage();
         updateStatsDisplay();
         updateAchievementsDisplay();
@@ -1183,17 +1187,17 @@ export function handleResetStats() {
             bestScore: Infinity,
             totalAttempts: 0,
             bestByMode: {
-                classic: Infinity,
-                chaos: Infinity,
-                math: Infinity,
-                daily: Infinity
+                classic: Infinity, chaos: Infinity, math: Infinity, daily: Infinity,
+                streak: Infinity, reverse: Infinity, blitz: Infinity, sudden: Infinity,
+                breakthebot: Infinity, doublechaos: Infinity, practice: Infinity
             },
             dailyStats: {
                 daysPlayed: 0,
                 daysWon: 0,
                 currentStreak: 0,
                 maxStreak: 0,
-                lastWinDate: null
+                lastWinDate: null,
+                lastPlayedDate: null
             },
             totalScore: 0,
             modesWon: {},
@@ -1209,7 +1213,8 @@ export function handleResetStats() {
                 doublechaos: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
                 streak: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
                 sudden: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
-                reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
+                reverse: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 },
+                practice: { bestScore: Infinity, bestTime: Infinity, bestEfficiency: 0 }
             },
             advancedStats: {
                 classic: {
@@ -1267,6 +1272,18 @@ export function handleResetStats() {
                     chaos: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 }
                 },
                 reverse: {
+                    easy: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                    medium: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                    hard: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                    chaos: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 }
+                },
+                daily: {
+                    easy: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                    medium: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                    hard: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
+                    chaos: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 }
+                },
+                practice: {
                     easy: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
                     medium: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
                     hard: { gamesPlayed: 0, gamesWon: 0, totalTime: 0, totalAttempts: 0, totalScore: 0 },
@@ -1398,7 +1415,8 @@ export function showDailyResultModal(result) {
 
 function handleGuess() {
     const result = gameLogicHandleGuess();
-    if (result && result.type === 'daily_already_played') {
+    if (!result) return;
+    if (result.type === 'daily_already_played') {
         displayFeedbackMessage(
             result.result.win
                 ? `You already played today's Daily Challenge and WON in ${result.result.attempts} attempts!`
@@ -1410,125 +1428,106 @@ function handleGuess() {
         elements.helpButton.disabled = true;
         return;
     }
-    if (result && result.type === 'error' && result.message && result.message.includes('valid number between')) {
-        displayFeedbackMessage(result.message, result.type);
+    // Rejected guesses (invalid input, game already over, waiting for
+    // the bot) only show a message: no modal, no stats, no timers.
+    if (result.type === 'game_over' || result.type === 'ui-error' ||
+        (result.type === 'error' && /^(Please enter|Wait for)/.test(result.message || ''))) {
+        displayFeedbackMessage(result.message, 'error');
         return;
     }
-    if (result && result.type === 'hint') {
+    if (result.type === 'hint') {
         let type = result.guessType || 'hint';
         if (result.hot) type = 'hot';
         if (result.cold) type = 'cold';
         displayFeedbackMessage(result.message, type);
         elements.guessInput.value = '';
     }
-    if (result && result.type === 'error' && result.message === 'Please enter a valid number.') {
-        displayFeedbackMessage(result.message, result.type);
-        return;
-    }
-    if (result && result.type === 'error' && result.message === 'Wait for your turn!') {
-        displayFeedbackMessage(result.message, result.type);
-        return;
-    }
-    setGuessHistory(getGuessHistory());
     updateGuessHistoryDisplay();
     updateUI();
     const state = getGameState();
-    if (state.gameMode === 'blitz' && !state.blitzStarted) {
-        gameLogicStartBlitzTimer();
-        if (window.updateUI) window.updateUI();
+    if (result.continueStreak) {
+        elements.guessInput.value = '';
+        displayFeedbackMessage(result.message, 'success');
+        updateGuessHistoryDisplay();
+        updateUI();
+        saveToLocalStorage();
+        return;
     }
-    if (result) {
-        if (result.continueStreak) {
-            elements.guessInput.value = '';
-            displayFeedbackMessage(result.message, 'success');
-            updateUI();
-            return;
-        }
-        if (result.type === 'success' || (result.type === 'error' && !(result.message && result.message.includes('valid number between')))) {
-            const achievements = state.achievementsEarnedThisRound || [];
-            let multiplier = 1;
+    if (result.type === 'success' || result.type === 'error') {
+        const achievements = state.achievementsEarnedThisRound || [];
+        let multiplier = 1;
+        if (state.gameMode !== 'daily') {
             if (state.difficulty === 'medium') multiplier = 1.2;
             else if (state.difficulty === 'hard') multiplier = 1.4;
             else if (state.difficulty === 'chaos') multiplier = 1.6;
-            const gameData = {
-                score: result.score,
-                winTime: result.winTime,
+        }
+        const gameData = {
+            score: result.score || 0,
+            winTime: result.winTime ?? result.time ?? 0,
+            numGuesses: result.numGuesses,
+            achievements,
+            win: result.type === 'success',
+            mode: result.mode || state.gameMode,
+            difficulty: state.difficulty,
+            usedHelp: state.usedHelp,
+            targetNumber: getCurrentNumber(),
+            guessHistory: state.guessHistory || [],
+            minRange: state.minRange,
+            maxRange: state.maxRange,
+            scoreDetails: {
                 numGuesses: result.numGuesses,
-                achievements,
-                win: result.type === 'success',
-                mode: result.mode,
-                difficulty: state.difficulty,
+                winTime: result.winTime ?? result.time ?? 0,
                 usedHelp: state.usedHelp,
-                targetNumber: getCurrentNumber(),
-                guessHistory: state.guessHistory || [],
-                minRange: state.minRange,
-                maxRange: state.maxRange,
-                scoreDetails: {
-                    numGuesses: result.numGuesses,
-                    winTime: result.winTime,
-                    usedHelp: state.usedHelp,
-                    multiplier
-                }
-            };
-            if (result.type === 'success') {
-                if (!result.continueStreak) {
-                    showEnhancedVictoryScreen(gameData);
-                    showShareResultBtn(true, {
-                        win: true,
-                        numGuesses: result.numGuesses,
-                        mode: result.mode,
-                        time: result.winTime
-                    });
-                }
-            } else if (result.type === 'error') {
-                if (!result.continueStreak) {
-                    showEnhancedGameOverScreen(gameData);
-                    showShareResultBtn(true, {
-                        win: false,
-                        numGuesses: result.numGuesses,
-                        mode: result.mode,
-                        time: result.time
-                    });
-                }
+                multiplier
             }
-            if (!result.continueStreak) {
-                setTimeout(() => {
-                    startNewGame();
-                }, 3000);
-            }
+        };
+        if (result.type === 'success') {
+            showEnhancedVictoryScreen(gameData);
+            showShareResultBtn(true, {
+                win: true, numGuesses: result.numGuesses,
+                mode: gameData.mode, time: gameData.winTime
+            });
+        } else {
+            showEnhancedGameOverScreen(gameData);
+            showShareResultBtn(true, {
+                win: false, numGuesses: result.numGuesses,
+                mode: gameData.mode, time: gameData.winTime
+            });
         }
+        elements.guessInput.disabled = true;
+        elements.submitGuess.disabled = true;
+        elements.helpButton.disabled = true;
+        saveToLocalStorage();
+        updateStatsDisplay();
+        updateAchievementsDisplay();
+        return;
     }
-    if (state.gameMode === 'doublechaos') {
-        gameLogicStartDoubleChaosTimer();
+    if (state.gameMode === 'breakthebot' && state.botTurn) {
+        elements.guessInput.disabled = true;
+        elements.submitGuess.disabled = true;
+        elements.helpButton.disabled = true;
+        setTimeout(() => {
+            import('./gameLogic.js').then(mod => {
+                mod.breakTheBotTakeTurn();
+                updateBotGuessHistoryDisplay();
+                updateUI();
+                const stateNow = getGameState();
+                if (!stateNow.gameOver && !stateNow.botTurn) {
+                    elements.guessInput.disabled = false;
+                    elements.submitGuess.disabled = false;
+                    elements.helpButton.disabled = false;
+                }
+                saveToLocalStorage();
+            });
+        }, 700);
     }
-    if (state.gameMode === 'breakthebot') {
-        const afterGuessState = getGameState();
-        if (afterGuessState.botTurn) {
-            setTimeout(() => {
-                import('./gameLogic.js').then(mod => {
-                    mod.breakTheBotTakeTurn();
-                    updateBotGuessHistoryDisplay();
-                    updateUI();
-                    const stateNow = getGameState();
-                    if (!stateNow.botTurn) {
-                        elements.guessInput.disabled = false;
-                        elements.submitGuess.disabled = false;
-                        elements.helpButton.disabled = false;
-                    }
-                });
-            }, 700);
-        }
-    }
-    showGameSummaryIfNeeded(result);
+    saveToLocalStorage();
 }
 
 function handleHelp() {
     const result = gameLogicHandleHelp();
     if (result) {
         displayFeedbackMessage(result.message, result.type);
-        if (result.type === 'hint') {
-            elements.helpButton.disabled = true;
-        }
     }
 }
 
@@ -1542,7 +1541,7 @@ export function startNewGame() {
     updateGuessHistoryDisplay();
     const botHistoryDiv = document.getElementById('botGuessHistory');
     if (botHistoryDiv) botHistoryDiv.innerHTML = '';
-    if (elements.chaosTimer) elements.chaosTimer.classList.add('hidden');
+    showShareResultBtn(false);
     const result = gameLogicStartNewGame();
     if (result) {
         if (result.type === 'daily_already_played') {
@@ -1553,52 +1552,14 @@ export function startNewGame() {
             return;
         }
     }
+    updateModeExplanation();
+    updateDifficultyExplanation();
+    updateAchievementsDisplay();
     updateUI();
 }
 
 function showDailyResultMessage(result) {
     return gameLogicShowDailyResultMessage(result);
-}
-
-export function handleResetWelcome() {
-    if (confirm('Reset the welcome flow? This will show the welcome screen again on the next page load.')) {
-        removeItem('guessRushWelcomeCompleted');
-        removeItem('guessRushPlayerName');
-        
-        const resetEasterEggs = {
-            guessTimestamps: [],
-            consecutiveFirstGuessWins: 0,
-            gamesPlayedWithoutHints: 0,
-            lastThreeGuessesDistances: [],
-            recentGuessesWithoutHints: 0,
-            consecutiveFastGuesses: 0,
-            lastFastGuessTime: null,
-            consecutiveBoundaryGuesses: 0,
-            lastBoundaryGuess: null,
-            recentWinGuesses: [],
-            consecutiveFarGuessesWithoutHints: 0,
-            lastTriggeredEgg: null,
-            hasTriggeredMetaGuess: false
-        };
-        
-        setGameState(state => ({ ...state, easterEggs: resetEasterEggs }));
-        removeItem('guessRush_discoveries');
-        removeItem('guessRush_milestones');
-        saveToLocalStorage();
-        
-        const personalStatsModal = document.getElementById('personalStatsModal');
-        if (personalStatsModal && !personalStatsModal.classList.contains('hidden')) {
-            const content = document.getElementById('personalStatsContent');
-            if (content) {
-                const discoveriesTab = content.querySelector('#tab-discoveries');
-                if (discoveriesTab) {
-                    discoveriesTab.innerHTML = renderDiscoveries();
-                }
-            }
-        }
-        
-        displayFeedbackMessage('Welcome flow and discoveries have been reset! Refresh the page to see the welcome screen again.', 'hint');
-    }
 }
 
 function updateDifficultyDropdownForMode(gameMode) {
@@ -1699,7 +1660,7 @@ function showEnhancedVictoryScreen(gameData) {
     document.body.style.overflow = 'hidden';
     
 
-    const wasPerfect = updatePerfectGamesCounter(gameData.numGuesses, gameData.winTime, gameData.usedHelp);
+    const wasPerfect = isPerfectGame(gameData.numGuesses, gameData.winTime, gameData.usedHelp);
     
     updateVictoryScreenContent(gameData, wasPerfect);
     
@@ -1733,7 +1694,6 @@ function showEnhancedGameOverScreen(gameData) {
 export { showEnhancedVictoryScreen, showEnhancedGameOverScreen };
 
 export function showEndGameSummary({ score, winTime, numGuesses, achievements, win, mode, difficulty, usedHelp, scoreDetails }) {
-    console.log('showEndGameSummary called');
     const modal = document.getElementById('endGameSummaryModal');
     const content = document.getElementById('endGameSummaryContent');
     const title = document.getElementById('endGameSummaryTitle');
@@ -1989,8 +1949,8 @@ function updateVictoryScreenContent(gameData, wasPerfect) {
             }
         }
         playerInfoLine.innerHTML = `
-            <span class="player-avatar player-tier-${highestTier}" style="width:2em;height:2em;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#ececec;font-weight:700;font-size:1.1em;">${initials}</span>
-            <span class="player-name" style="font-weight:600;">${playerName}</span>
+            <span class="player-avatar player-tier-${highestTier}" style="width:2em;height:2em;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#ececec;font-weight:700;font-size:1.1em;">${escapeHtml(initials)}</span>
+            <span class="player-name" style="font-weight:600;">${escapeHtml(playerName)}</span>
             <span class="player-tier-badge ${highestTier}" style="padding:0.18em 0.7em;border-radius:1em;font-size:0.98em;font-weight:500;background:var(--tier-${highestTier},#eee);color:#333;">${highestTier.charAt(0).toUpperCase() + highestTier.slice(1)}</span>
         `;
     }
@@ -2121,7 +2081,7 @@ function setupVictoryScreenListeners(modal) {
         closeBtn.onclick = () => {
             modal.classList.add('hidden');
             document.body.style.overflow = '';
-            startNewGame();
+            if (getGameState().gameMode !== 'daily') startNewGame();
         };
     }
     
@@ -2210,8 +2170,8 @@ function updateGameOverScreenContent(gameData) {
             }
         }
         playerInfoLine.innerHTML = `
-            <span class="player-avatar player-tier-${highestTier}" style="width:2em;height:2em;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#ececec;font-weight:700;font-size:1.1em;">${initials}</span>
-            <span class="player-name" style="font-weight:600;">${playerName}</span>
+            <span class="player-avatar player-tier-${highestTier}" style="width:2em;height:2em;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:#ececec;font-weight:700;font-size:1.1em;">${escapeHtml(initials)}</span>
+            <span class="player-name" style="font-weight:600;">${escapeHtml(playerName)}</span>
             <span class="player-tier-badge ${highestTier}" style="padding:0.18em 0.7em;border-radius:1em;font-size:0.98em;font-weight:500;background:var(--tier-${highestTier},#eee);color:#333;">${highestTier.charAt(0).toUpperCase() + highestTier.slice(1)}</span>
         `;
     }
@@ -2362,7 +2322,7 @@ function setupGameOverScreenListeners(modal) {
         closeBtn.onclick = () => {
             modal.classList.add('hidden');
             document.body.style.overflow = '';
-            startNewGame();
+            if (getGameState().gameMode !== 'daily') startNewGame();
         };
     }
     

@@ -4,15 +4,16 @@ export const tierNames = ['bronze', 'silver', 'gold', 'platinum'];
 
 export const modeExplanations = {
   classic: "Guess the hidden number within the range and limited attempts.",
-  chaos: "The number changes every 15 seconds! Try to guess before it changes.",
+  chaos: "The secret number changes every 15 seconds (countdown shown). The timer starts after your first valid guess — you lose only when your attempts run out.",
   math: "Get math hints to help you guess the number.",
-  daily: "Daily challenge - try to win once a day.",
+  daily: "Daily challenge: the same secret number (1-100, 12 attempts) for every player, seeded by the UTC date. Difficulty does not affect it. One scored game per UTC day.",
   streak: "Win? The range increases and attempts decrease! How long can your streak last?",
   reverse: "Hot/Cold is reversed! Hot = far, Cold = close.",
-  blitz: "You have only 30 seconds to guess the number!",
+  blitz: "You have only 30 seconds to guess the number! The countdown starts after your first valid guess.",
   sudden: "Only one guess! Hit or miss.",
-  doublechaos: "Range and number change every 15 seconds!",
-  breakthebot: "Try to outsmart the bot! Take turns guessing. If the bot finds the number first, you lose."
+  doublechaos: "Range and number change every 15 seconds (countdown shown, starts after your first valid guess). You lose only when your attempts run out.",
+  breakthebot: "Try to outsmart the bot! Take turns guessing. If the bot finds the number first, you lose.",
+  practice: "Unlimited attempts, no timer. Achievements and score are not earned in practice."
 };
 
 export const difficultyExplanations = {
@@ -23,6 +24,9 @@ export const difficultyExplanations = {
 };
 
 export function getDifficultyExplanation(difficulty, gameMode) {
+    if (gameMode === 'daily') {
+        return "Daily is fixed for everyone: guess a number between 1-100. 12 attempts. Difficulty is ignored.";
+    }
     if (gameMode === 'doublechaos') {
         const baseExplanations = {
             easy: "Guess a number between 1-200.",
@@ -41,7 +45,7 @@ export function getDifficultyExplanation(difficulty, gameMode) {
             hard: "Guess a number between 1-500.",
             chaos: "Guess a number between 1-1000."
         };
-        return baseExplanations[difficulty] || baseExplanations.easy;
+        return (baseExplanations[difficulty] || baseExplanations.easy) + " Unlimited attempts — take turns with the bot.";
     }
     if (gameMode === 'streak') {
         return "Each win increases the range by 50 and decreases your attempts by 1. Can you survive all 12 rounds?";
